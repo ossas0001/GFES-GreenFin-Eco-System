@@ -32,3 +32,5 @@ Changes
 Results are recorded in logs/test-results/2026-12-11-round2.md.
 
 [Deploy round 2] Commit 39ff595 pushed; production D1 exported (bookmark 000000a2-00000000-0000513e-cdc49d9be02e7458d762a02844fad187), no migrations pending; Worker deployed as 2b7af6dc-60b7-4675-a740-526f41437c59 (previous d1032a04 was active and latest); production smoke tests pass (see docs/DEPLOYMENT.md). Production transactions were not run by the agent: it cannot enter passwords on the production host.
+
+[Data] Production local events moved to 2027-03-20 (大安綠色市集志工行動) and 2027-04-10 (雲嘉南友善農田參訪) after backup (bookmark 000000a3-00000000-0000513e-d5b86bcfcb00be758c1fefbb3df8e4d1); demo seed dates updated to match. Rerun of tests/transactions-e2e-local.mjs on the local production copy with the new dates: 56/56 pass, including event registration.
