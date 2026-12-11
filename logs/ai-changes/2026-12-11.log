@@ -30,3 +30,5 @@ Changes
 - Lint: 21 warnings → 0 (img rule off with reason, generated worker types ignored, two intentional full-page navigations and one effect dependency list documented).
 
 Results are recorded in logs/test-results/2026-12-11-round2.md.
+
+[Deploy round 2] Commit 39ff595 pushed; production D1 exported (bookmark 000000a2-00000000-0000513e-cdc49d9be02e7458d762a02844fad187), no migrations pending; Worker deployed as 2b7af6dc-60b7-4675-a740-526f41437c59 (previous d1032a04 was active and latest); production smoke tests pass (see docs/DEPLOYMENT.md). Production transactions were not run by the agent: it cannot enter passwords on the production host.
