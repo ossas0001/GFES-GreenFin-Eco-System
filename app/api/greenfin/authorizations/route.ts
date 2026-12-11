@@ -1,5 +1,5 @@
 import { AuthError, requireAuth } from "../../../../db/auth";
-import { ensurePlatformSchema, getPlatformDb } from "../../../../db/platform";
+import { getPlatformDb } from "../../../../db/platform";
 import { GREENFIN_AUTHORIZATION_SCOPES } from "../../../../worker/greenfin/authorization";
 import { greenFinAuditStatement } from "../../../../worker/greenfin/audit";
 
@@ -19,7 +19,7 @@ function requestIp(request: Request) {
 export async function GET(request: Request) {
   try {
     const session = await requireAuth(request, ["farmer"]);
-    const db = await getPlatformDb(); await ensurePlatformSchema(db);
+    const db = await getPlatformDb();
     const [authorizations, institutions] = await Promise.all([
       db.prepare(`SELECT a.*, p.display_name AS institution_name
         FROM greenfin_authorizations a
@@ -48,7 +48,7 @@ export async function POST(request: Request) {
     if (!scopes.length || scopes.some((scope) => !GREENFIN_AUTHORIZATION_SCOPES.includes(scope as never))) return Response.json({ error: "授權資料範圍無效" }, { status: 400 });
     if (!Number.isFinite(startAt.valueOf()) || !Number.isFinite(expireAt.valueOf()) || expireAt <= startAt) return Response.json({ error: "授權起訖時間無效" }, { status: 400 });
     if (expireAt.valueOf() - startAt.valueOf() > 366 * 24 * 60 * 60 * 1000) return Response.json({ error: "單次授權期間不得超過 366 天" }, { status: 400 });
-    const db = await getPlatformDb(); await ensurePlatformSchema(db);
+    const db = await getPlatformDb();
     const institution = await db.prepare(`SELECT p.id FROM profiles p JOIN account_controls ac ON ac.profile_id = p.id
       WHERE p.id = ? AND p.role = 'institution' AND ac.status = 'active'`).bind(institutionId).first();
     if (!institution) return Response.json({ error: "找不到可授權的有效機構帳號" }, { status: 404 });
@@ -68,7 +68,7 @@ export async function DELETE(request: Request) {
   try {
     const session = await requireAuth(request, ["farmer"], true);
     const authorizationId = new URL(request.url).searchParams.get("authorizationId") ?? "";
-    const db = await getPlatformDb(); await ensurePlatformSchema(db);
+    const db = await getPlatformDb();
     const result = await db.prepare(`UPDATE greenfin_authorizations
       SET status = 'REVOKED', revoked_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP
       WHERE id = ? AND farmer_id = ? AND status = 'ACTIVE' AND revoked_at IS NULL`)

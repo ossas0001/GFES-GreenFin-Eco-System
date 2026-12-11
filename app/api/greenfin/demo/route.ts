@@ -1,5 +1,5 @@
 import { AuthError, requireAuth } from "../../../../db/auth";
-import { ensurePlatformSchema, getPlatformDb } from "../../../../db/platform";
+import { getPlatformDb } from "../../../../db/platform";
 import { greenFinAuditStatement } from "../../../../worker/greenfin/audit";
 
 function errorResponse(error: unknown, fallback: string) {
@@ -21,8 +21,10 @@ async function sha256(bytes: Uint8Array) {
 export async function POST(request: Request) {
   try {
     const session = await requireAuth(request, ["farmer"], true);
+    const accountDb = await getPlatformDb();
+    const account = await accountDb.prepare("SELECT account_kind FROM account_controls WHERE profile_id = ?").bind(session.profileId).first<{ account_kind: string }>();
+    if (account?.account_kind !== "test") return Response.json({ error: "範例核驗資料僅供測試帳號使用" }, { status: 403 });
     const db = await getPlatformDb();
-    await ensurePlatformSchema(db);
     const bucket = await uploadsBucket();
     const verifiedDocumentId = `GFD-DEMO-VERIFIED-${session.profileId}`;
     const pendingDocumentId = `GFD-DEMO-PENDING-${session.profileId}`;

@@ -555,14 +555,19 @@ async function initializePlatformSchema(db: DbBinding) {
     db.prepare("CREATE INDEX IF NOT EXISTS idx_outcome_reports_institution_submitted ON outcome_reports(institution_id, submitted_at DESC)"),
   ]);
 
-  await seedPlatform(db);
-  await ensureAccountKinds(db);
-  await ensureAccountUsernames(db);
-  await ensureDefaultAccountCredentials(db);
+  const { env } = await import("cloudflare:workers");
+  if ((env as unknown as { GFES_ENABLE_DEMO_SEED?: string }).GFES_ENABLE_DEMO_SEED === "true") {
+    await seedPlatform(db);
+    await ensureAccountKinds(db);
+    await ensureAccountUsernames(db);
+    await ensureDefaultAccountCredentials(db);
+  }
   await db.prepare("CREATE UNIQUE INDEX IF NOT EXISTS idx_account_controls_username_unique ON account_controls(lower(username)) WHERE username IS NOT NULL").run();
 }
 
 export async function ensurePlatformSchema(db: DbBinding) {
+  const { env } = await import("cloudflare:workers");
+  if ((env as unknown as { GFES_ENABLE_DEMO_SEED?: string }).GFES_ENABLE_DEMO_SEED !== "true") return;
   const key = db as unknown as object;
   let ready = platformSchemaReady.get(key);
   if (!ready) {
@@ -1064,25 +1069,6 @@ export async function applyPlatformAction(db: DbBinding, action: string, body: R
       await db.prepare("UPDATE profiles SET city = ?, district = ? WHERE id = ?").bind(city, district, consumerId).run();
       return { ok: true };
     }
-    case "earn_points": {
-      const points = Math.max(1, number(body.points));
-      const sourceType = String(body.sourceType ?? "green_action");
-      const description = String(body.description ?? "完成綠色行動");
-      const sourceId = body.sourceId ? String(body.sourceId) : id(body.idempotencyKey, "action");
-      if (await hasLedgerSource(db, consumerId, sourceId)) return { ok: true, duplicate: true, points: await balance(db, consumerId) };
-      await db.prepare("INSERT OR IGNORE INTO point_ledger (user_id, delta_points, source_type, source_id, description, metadata_json) VALUES (?, ?, ?, ?, ?, ?)").bind(consumerId, points, sourceType, sourceId, description, json(body.metadata)).run();
-      return { ok: true, points: await balance(db, consumerId) };
-    }
-    case "redeem_merchant": {
-      const offerId = String(body.offerId ?? "");
-      const offer = await queryOne<{ required_points: number; title: string }>(db, "SELECT required_points, title FROM merchant_offers WHERE id = ? AND status = 'active'", offerId);
-      if (!offer) throw new Error("找不到商家優惠");
-      if (await hasLedgerSource(db, consumerId, offerId)) return { ok: true, duplicate: true, points: await balance(db, consumerId) };
-      const current = await balance(db, consumerId);
-      if (current < offer.required_points) throw new Error(`綠點不足，還差 ${offer.required_points - current} 點`);
-      await db.prepare("INSERT OR IGNORE INTO point_ledger (user_id, delta_points, source_type, source_id, description) VALUES (?, ?, ?, ?, ?)").bind(consumerId, -offer.required_points, "merchant_redeem", offerId, `兌換商家優惠：${offer.title}`).run();
-      return { ok: true, points: await balance(db, consumerId) };
-    }
     case "register_local_action": {
       const actionId = String(body.actionId ?? "").trim();
       const localAction = await queryOne<{ id: string; title: string; event_end: string }>(db, "SELECT id, title, event_end FROM local_actions WHERE id = ? AND status = 'open'", actionId);
@@ -1471,75 +1457,72 @@ export async function getPlatformSnapshot(db: DbBinding, viewer?: { role: "consu
   const consumerId = viewer?.role === "consumer" ? viewer.profileId : viewer ? "__no_consumer__" : CONSUMER_ID;
   const farmerId = viewer?.role === "farmer" ? viewer.profileId : viewer ? "__no_farmer__" : FARMER_ID;
   const institutionId = viewer?.role === "institution" ? viewer.profileId : viewer ? "__no_institution__" : INSTITUTION_ID;
-  const consumer = await queryOne<{ id: string; display_name: string; city: string; district: string }>(db, "SELECT id, display_name, city, district FROM profiles WHERE id = ?", consumerId);
-  const farmer = await queryOne<{ id: string; display_name: string; city: string; district: string }>(db, "SELECT id, display_name, city, district FROM profiles WHERE id = ?", farmerId);
-  const institution = await queryOne<{ id: string; display_name: string; city: string; district: string }>(db, "SELECT id, display_name, city, district FROM profiles WHERE id = ?", institutionId);
-  const consumerSettingsRow = await queryOne<Record<string, unknown>>(db, `SELECT cs.*, ac.email AS auth_email
-    FROM profiles p
-    LEFT JOIN consumer_settings cs ON cs.consumer_id = p.id
-    LEFT JOIN account_controls ac ON ac.profile_id = p.id
-    WHERE p.id = ?`, consumerId);
-  const productsRows = viewer?.role === "farmer"
-    ? await queryAll<Record<string, unknown>>(db, "SELECT p.*, f.display_name AS farmer_name FROM products p JOIN profiles f ON f.id = p.farmer_id WHERE p.farmer_id = ? ORDER BY p.created_at DESC, p.id", farmerId)
-    : viewer?.role === "institution"
-      ? []
-      : await queryAll<Record<string, unknown>>(db, "SELECT p.*, f.display_name AS farmer_name FROM products p JOIN profiles f ON f.id = p.farmer_id WHERE p.status = 'active' ORDER BY p.created_at DESC, p.id");
-  const projectRows = viewer?.role === "farmer"
-    ? await queryAll<Record<string, unknown>>(db, "SELECT * FROM projects WHERE farmer_id = ? ORDER BY distance_km ASC, created_at DESC", farmerId)
-    : viewer?.role === "institution"
-      ? await queryAll<Record<string, unknown>>(db, "SELECT * FROM projects WHERE id IN (SELECT project_id FROM outcome_reports WHERE institution_id = ?) ORDER BY distance_km ASC, created_at DESC", institutionId)
-      : await queryAll<Record<string, unknown>>(db, "SELECT * FROM projects ORDER BY distance_km ASC, created_at DESC");
   const orderBase = "SELECT o.*, p.title, p.image, p.description, p.farmer_id, f.display_name AS farmer_name FROM orders o JOIN products p ON p.id = o.product_id JOIN profiles f ON f.id = p.farmer_id";
-  const orderRows = viewer?.role === "consumer"
-    ? await queryAll<Record<string, unknown>>(db, `${orderBase} WHERE o.consumer_id = ? ORDER BY o.created_at DESC, o.id`, consumerId)
-    : viewer?.role === "farmer"
-      ? await queryAll<Record<string, unknown>>(db, `${orderBase} WHERE p.farmer_id = ? ORDER BY o.created_at DESC, o.id`, farmerId)
-      : viewer?.role === "admin" || !viewer
-        ? await queryAll<Record<string, unknown>>(db, `${orderBase} ORDER BY o.created_at DESC, o.id`)
-        : [];
-  const ledgerRows = await queryAll<Record<string, unknown>>(db, "SELECT * FROM point_ledger WHERE user_id = ? ORDER BY created_at DESC, id DESC LIMIT 80", consumerId);
-  // Oldest first, so the receipt date per project is the first support.
-  const supportRows = await queryAll<{ project_id: string; created_at: string }>(db, "SELECT project_id, created_at FROM project_supports WHERE consumer_id = ? ORDER BY created_at DESC, id DESC", consumerId);
   // Supporter roster for the farmer's own projects (admins see every project), one row per supporter.
   const supporterQuery = (where: string) => `SELECT ps.project_id, ps.consumer_id, p.display_name,
       SUM(ps.points) AS total_points, COUNT(*) AS support_count, MAX(ps.created_at) AS last_supported_at
       FROM project_supports ps JOIN projects pr ON pr.id = ps.project_id LEFT JOIN profiles p ON p.id = ps.consumer_id
       ${where} GROUP BY ps.project_id, ps.consumer_id ORDER BY total_points DESC, last_supported_at DESC`;
   type SupporterRow = { project_id: string; consumer_id: string; display_name: string | null; total_points: number; support_count: number; last_supported_at: string };
-  const supporterRows = viewer?.role === "farmer"
-    ? await queryAll<SupporterRow>(db, supporterQuery("WHERE pr.farmer_id = ?"), farmerId)
-    : viewer?.role === "admin" || !viewer ? await queryAll<SupporterRow>(db, supporterQuery("")) : [];
-  const incentiveRows = await queryAll<Record<string, unknown>>(db, "SELECT * FROM incentive_programs ORDER BY created_at DESC, id");
-  const resourceRows = await queryAll<Record<string, unknown>>(db, "SELECT * FROM resource_offers WHERE status = 'available' ORDER BY required_points");
-  const resourceRedemptionRows = viewer?.role === "farmer"
-    ? await queryAll<Record<string, unknown>>(db, "SELECT rr.*, p.display_name AS farmer_name FROM resource_redemptions rr LEFT JOIN profiles p ON p.id = rr.farmer_id WHERE rr.farmer_id = ? ORDER BY rr.created_at DESC, rr.id DESC", farmerId)
+  const consumer$ = queryOne<{ id: string; display_name: string; city: string; district: string }>(db, "SELECT id, display_name, city, district FROM profiles WHERE id = ?", consumerId);
+  const farmer$ = queryOne<{ id: string; display_name: string; city: string; district: string; account_kind: string }>(db, "SELECT p.id, p.display_name, p.city, p.district, ac.account_kind FROM profiles p LEFT JOIN account_controls ac ON ac.profile_id = p.id WHERE p.id = ?", farmerId);
+  const institution$ = queryOne<{ id: string; display_name: string; city: string; district: string }>(db, "SELECT id, display_name, city, district FROM profiles WHERE id = ?", institutionId);
+  const consumerSettingsRow$ = queryOne<Record<string, unknown>>(db, `SELECT cs.*, ac.email AS auth_email
+    FROM profiles p
+    LEFT JOIN consumer_settings cs ON cs.consumer_id = p.id
+    LEFT JOIN account_controls ac ON ac.profile_id = p.id
+    WHERE p.id = ?`, consumerId);
+  const productsRows$ = viewer?.role === "farmer"
+    ? queryAll<Record<string, unknown>>(db, "SELECT p.*, f.display_name AS farmer_name FROM products p JOIN profiles f ON f.id = p.farmer_id WHERE p.farmer_id = ? ORDER BY p.created_at DESC, p.id", farmerId)
     : viewer?.role === "institution"
-      ? await queryAll<Record<string, unknown>>(db, "SELECT rr.*, p.display_name AS farmer_name FROM resource_redemptions rr LEFT JOIN profiles p ON p.id = rr.farmer_id WHERE rr.institution_id = ? ORDER BY rr.created_at DESC, rr.id DESC", institutionId)
+      ? []
+      : queryAll<Record<string, unknown>>(db, "SELECT p.*, f.display_name AS farmer_name FROM products p JOIN profiles f ON f.id = p.farmer_id WHERE p.status = 'active' ORDER BY p.created_at DESC, p.id");
+  const projectRows$ = viewer?.role === "farmer"
+    ? queryAll<Record<string, unknown>>(db, "SELECT * FROM projects WHERE farmer_id = ? ORDER BY distance_km ASC, created_at DESC", farmerId)
+    : viewer?.role === "institution"
+      ? queryAll<Record<string, unknown>>(db, "SELECT * FROM projects WHERE id IN (SELECT project_id FROM outcome_reports WHERE institution_id = ?) ORDER BY distance_km ASC, created_at DESC", institutionId)
+      : queryAll<Record<string, unknown>>(db, "SELECT * FROM projects ORDER BY distance_km ASC, created_at DESC");
+  const orderRows$ = viewer?.role === "consumer"
+    ? queryAll<Record<string, unknown>>(db, `${orderBase} WHERE o.consumer_id = ? ORDER BY o.created_at DESC, o.id`, consumerId)
+    : viewer?.role === "farmer"
+      ? queryAll<Record<string, unknown>>(db, `${orderBase} WHERE p.farmer_id = ? ORDER BY o.created_at DESC, o.id`, farmerId)
       : viewer?.role === "admin" || !viewer
-        ? await queryAll<Record<string, unknown>>(db, "SELECT rr.*, p.display_name AS farmer_name FROM resource_redemptions rr LEFT JOIN profiles p ON p.id = rr.farmer_id ORDER BY rr.created_at DESC, rr.id DESC")
+        ? queryAll<Record<string, unknown>>(db, `${orderBase} ORDER BY o.created_at DESC, o.id`)
         : [];
-  const changeRequestRows = await queryAll<Record<string, unknown>>(db, `SELECT cr.*, p.farmer_id AS order_owner_id, rr.farmer_id AS resource_owner_id, rr.institution_id AS resource_institution_id
+  const ledgerRows$ = queryAll<Record<string, unknown>>(db, "SELECT * FROM point_ledger WHERE user_id = ? ORDER BY created_at DESC, id DESC LIMIT 80", consumerId);
+  // Oldest first, so the receipt date per project is the first support.
+  const supportRows$ = queryAll<{ project_id: string; created_at: string }>(db, "SELECT project_id, created_at FROM project_supports WHERE consumer_id = ? ORDER BY created_at DESC, id DESC", consumerId);
+  const supporterRows$ = viewer?.role === "farmer"
+    ? queryAll<SupporterRow>(db, supporterQuery("WHERE pr.farmer_id = ?"), farmerId)
+    : viewer?.role === "admin" || !viewer ? queryAll<SupporterRow>(db, supporterQuery("")) : [];
+  const incentiveRows$ = viewer?.role === "institution"
+    ? queryAll<Record<string, unknown>>(db, "SELECT * FROM incentive_programs WHERE institution_id = ? ORDER BY created_at DESC, id", institutionId)
+    : queryAll<Record<string, unknown>>(db, "SELECT * FROM incentive_programs ORDER BY created_at DESC, id");
+  const resourceRows$ = queryAll<Record<string, unknown>>(db, "SELECT * FROM resource_offers WHERE status = 'available' ORDER BY required_points");
+  const resourceRedemptionRows$ = viewer?.role === "farmer"
+    ? queryAll<Record<string, unknown>>(db, "SELECT rr.*, p.display_name AS farmer_name FROM resource_redemptions rr LEFT JOIN profiles p ON p.id = rr.farmer_id WHERE rr.farmer_id = ? ORDER BY rr.created_at DESC, rr.id DESC", farmerId)
+    : viewer?.role === "institution"
+      ? queryAll<Record<string, unknown>>(db, "SELECT rr.*, p.display_name AS farmer_name FROM resource_redemptions rr LEFT JOIN profiles p ON p.id = rr.farmer_id WHERE rr.institution_id = ? ORDER BY rr.created_at DESC, rr.id DESC", institutionId)
+      : viewer?.role === "admin" || !viewer
+        ? queryAll<Record<string, unknown>>(db, "SELECT rr.*, p.display_name AS farmer_name FROM resource_redemptions rr LEFT JOIN profiles p ON p.id = rr.farmer_id ORDER BY rr.created_at DESC, rr.id DESC")
+        : [];
+  const changeRequestRows$ = queryAll<Record<string, unknown>>(db, `SELECT cr.*, p.farmer_id AS order_owner_id, rr.farmer_id AS resource_owner_id, rr.institution_id AS resource_institution_id
     FROM change_requests cr
     LEFT JOIN orders o ON cr.request_type = 'order' AND o.id = cr.target_id
     LEFT JOIN products p ON p.id = o.product_id
     LEFT JOIN resource_redemptions rr ON cr.request_type = 'resource' AND rr.id = cr.target_id
-    ORDER BY cr.created_at DESC, cr.id DESC`);
-  const actionRows = await queryAll<Record<string, unknown>>(db, "SELECT * FROM local_actions WHERE status = 'open' ORDER BY distance_km");
-  const merchantRows = await queryAll<Record<string, unknown>>(db, "SELECT * FROM merchant_offers WHERE status = 'active' ORDER BY distance_km");
-  const registrationRows = await queryAll<{ action_id: string }>(db, "SELECT action_id FROM local_action_registrations WHERE consumer_id = ? AND status = 'registered' AND attendee_name <> ''", consumerId);
-  const farmerRows = await queryAll<Record<string, unknown>>(db, "SELECT id, display_name, city, district FROM profiles WHERE role = 'farmer' ORDER BY display_name");
-  const greenFinExperienceRows = await queryAll<{ farmer_id: string; experience_total: number }>(db,
-    "SELECT farmer_id, COALESCE(SUM(effective_value), 0) AS experience_total FROM greenfin_experience_transactions WHERE rule_version = ? GROUP BY farmer_id",
-    greenFinRuleEngine.version,
+    WHERE (? = 'admin' OR cr.requester_id = ? OR p.farmer_id = ? OR rr.institution_id = ?)
+    ORDER BY cr.created_at DESC, cr.id DESC`, viewer?.role ?? "admin", consumerId, farmerId, institutionId);
+  const actionRows$ = queryAll<Record<string, unknown>>(db, "SELECT * FROM local_actions WHERE status = 'open' ORDER BY distance_km");
+  const merchantRows$ = queryAll<Record<string, unknown>>(db, "SELECT * FROM merchant_offers WHERE status = 'active' ORDER BY distance_km");
+  const registrationRows$ = queryAll<{ action_id: string }>(db, "SELECT action_id FROM local_action_registrations WHERE consumer_id = ? AND status = 'registered' AND attendee_name <> ''", consumerId);
+  const farmerRows$ = queryAll<Record<string, unknown>>(db, "SELECT id, display_name, city, district FROM profiles WHERE role = 'farmer' ORDER BY display_name");
+  const greenFinExperienceRows$ = queryAll<{ farmer_id: string; experience_total: number }>(db,
+    `SELECT farmer_id, COALESCE(SUM(effective_value), 0) AS experience_total FROM greenfin_experience_transactions WHERE rule_version = ? ${viewer?.role === "farmer" ? "AND farmer_id = ?" : ""} GROUP BY farmer_id`,
+    greenFinRuleEngine.version, ...(viewer?.role === "farmer" ? [farmerId] : []),
   );
-  const greenFinExperienceByFarmer = new Map(greenFinExperienceRows.map((row) => [row.farmer_id, Number(row.experience_total)]));
-  const greenFinForFarmer = (id: unknown) => {
-    const experienceTotal = greenFinExperienceByFarmer.get(String(id)) ?? 0;
-    const level = greenFinExperienceLevel(greenFinRuleEngine, experienceTotal);
-    return { greenFinExperience: experienceTotal, greenFinLevel: level, greenFinLevelLabel: GREENFIN_LEVEL_LABELS[level], greenFinPublicLevel: greenFinPublicLevel(level) };
-  };
-  const greenFinProgressStats = viewer?.role === "farmer"
-    ? await queryOne<Record<string, number>>(db, `SELECT
+  const greenFinProgressStats$ = viewer?.role === "farmer"
+    ? queryOne<Record<string, number>>(db, `SELECT
         (SELECT COUNT(*) FROM greenfin_documents WHERE farmer_id = ?) AS document_count,
         (SELECT COUNT(*) FROM greenfin_documents WHERE farmer_id = ? AND status IN ('SUBMITTED', 'APPROVED', 'REJECTED', 'NORMALIZED', 'VERIFIED')) AS processed_document_count,
         (SELECT COUNT(*) FROM greenfin_documents WHERE farmer_id = ? AND status IN ('APPROVED', 'VERIFIED')) AS verified_document_count,
@@ -1551,6 +1534,84 @@ export async function getPlatformSnapshot(db: DbBinding, viewer?: { role: "consu
       farmerId, farmerId, farmerId, farmerId, farmerId, greenFinRuleEngine.version,
       farmerId, greenFinRuleEngine.version, farmerId, greenFinRuleEngine.version, farmerId)
     : null;
+  const farmerStoryRow$ = viewer?.role === "farmer" || !viewer
+    ? queryOne<Record<string, unknown>>(db, "SELECT fs.*, p.display_name AS farmer_name, p.city, p.district FROM farmer_stories fs JOIN profiles p ON p.id = fs.farmer_id WHERE fs.farmer_id = ?", farmerId)
+    : null;
+  const farmerNewsRows$ = viewer?.role === "farmer" || !viewer
+    ? queryAll<Record<string, unknown>>(db, "SELECT fn.*, p.display_name AS farmer_name, p.city, p.district FROM farmer_news fn JOIN profiles p ON p.id = fn.farmer_id WHERE fn.farmer_id = ? ORDER BY fn.updated_at DESC, fn.created_at DESC", farmerId)
+    : [];
+  const consumerNewsRows$ = viewer?.role === "consumer" || !viewer
+    ? queryAll<Record<string, unknown>>(db, `SELECT fn.*, p.display_name AS farmer_name, p.city, p.district
+    FROM farmer_news fn JOIN profiles p ON p.id = fn.farmer_id
+    WHERE fn.status = 'published' AND fn.farmer_id IN (
+      SELECT product.farmer_id FROM orders consumer_order JOIN products product ON product.id = consumer_order.product_id WHERE consumer_order.consumer_id = ?
+      UNION
+      SELECT project.farmer_id FROM project_supports support JOIN projects project ON project.id = support.project_id WHERE support.consumer_id = ?
+    )
+    ORDER BY fn.published_at DESC, fn.updated_at DESC LIMIT 20`, consumerId, consumerId)
+    : [];
+  const evidenceRows$ = viewer?.role === "farmer"
+    ? queryAll<Record<string, unknown>>(db, "SELECT * FROM evidence WHERE farmer_id = ? ORDER BY submitted_at DESC, id DESC", farmerId)
+    : viewer?.role === "admin" || !viewer
+      ? queryAll<Record<string, unknown>>(db, "SELECT * FROM evidence ORDER BY submitted_at DESC, id DESC")
+      : [];
+  const outcomeRows$ = viewer?.role === "farmer"
+    ? queryAll<Record<string, unknown>>(db, "SELECT * FROM outcome_reports WHERE farmer_id = ? ORDER BY submitted_at DESC, id DESC", farmerId)
+    : viewer?.role === "institution"
+      ? queryAll<Record<string, unknown>>(db, "SELECT * FROM outcome_reports WHERE institution_id = ? ORDER BY submitted_at DESC, id DESC", institutionId)
+      : viewer?.role === "admin" || !viewer
+        ? queryAll<Record<string, unknown>>(db, "SELECT * FROM outcome_reports ORDER BY submitted_at DESC, id DESC")
+        : [];
+  const procurementRows$ = viewer?.role === "institution"
+    ? queryAll<Record<string, unknown>>(db, "SELECT * FROM procurement_requests WHERE institution_id = ? ORDER BY created_at DESC, id DESC", institutionId)
+    : [];
+  const integrationRows$ = viewer?.role === "admin" || !viewer
+    ? queryAll<Record<string, unknown>>(db, "SELECT * FROM integration_settings ORDER BY service_key") : [];
+  const verificationRows$ = viewer?.role === "admin" || !viewer
+    ? queryAll<Record<string, unknown>>(db, "SELECT * FROM verification_runs ORDER BY created_at DESC, id DESC LIMIT 30")
+    : [];
+  const adminAccountRows$ = viewer?.role === "admin" || !viewer
+    ? queryAll<Record<string, unknown>>(db, `SELECT p.id, p.role, p.display_name, p.city, p.district, p.created_at,
+    COALESCE(ac.email, p.id || '@gfes.tw') AS email,
+    COALESCE(ac.username, '') AS username,
+    COALESCE(ac.account_kind, 'test') AS account_kind,
+    COALESCE(ac.status, 'active') AS account_status,
+    COALESCE((SELECT SUM(pl.delta_points) FROM point_ledger pl WHERE pl.user_id = p.id), 0) AS point_balance
+    FROM profiles p LEFT JOIN account_controls ac ON ac.profile_id = p.id
+    ORDER BY CASE p.role WHEN 'consumer' THEN 1 WHEN 'farmer' THEN 2 ELSE 3 END, p.created_at`)
+    : [];
+  const adminProductRows$ = viewer?.role === "admin" || !viewer
+    ? queryAll<Record<string, unknown>>(db, "SELECT p.id, p.title, p.points, p.stock, p.status, p.farmer_id, f.display_name AS farmer_name FROM products p JOIN profiles f ON f.id = p.farmer_id ORDER BY p.created_at DESC, p.id")
+    : [];
+  const adminProcurementRows$ = viewer?.role === "admin" || !viewer
+    ? queryAll<Record<string, unknown>>(db, "SELECT pr.*, p.display_name AS institution_name FROM procurement_requests pr JOIN profiles p ON p.id = pr.institution_id ORDER BY pr.created_at DESC, pr.id DESC")
+    : [];
+  const parameterRows$ = viewer?.role === "admin" || !viewer
+    ? queryAll<Record<string, unknown>>(db, "SELECT * FROM system_parameters ORDER BY parameter_key")
+    : [];
+  const auditRows$ = viewer?.role === "admin" || !viewer
+    ? queryAll<Record<string, unknown>>(db, "SELECT * FROM admin_audit_logs ORDER BY created_at DESC, id DESC LIMIT 60")
+    : [];
+  const dataTemplateRows$ = viewer?.role === "admin" || !viewer
+    ? queryAll<Record<string, unknown>>(db, "SELECT * FROM data_templates ORDER BY CASE target_role WHEN 'consumer' THEN 1 WHEN 'farmer' THEN 2 ELSE 3 END, display_name")
+    : [];
+  const actionSubmissionRows$ = viewer?.role === "consumer"
+    ? queryAll<Record<string, unknown>>(db, "SELECT * FROM action_submissions WHERE consumer_id = ? ORDER BY submitted_at DESC, id DESC", consumerId)
+    : viewer?.role === "admin" || !viewer
+      ? queryAll<Record<string, unknown>>(db, "SELECT * FROM action_submissions ORDER BY submitted_at DESC, id DESC")
+      : [];
+
+
+  // Every query above is independent, so they run concurrently instead of ~45 sequential round trips to D1.
+  const consumerBalance$ = balance(db, consumerId);
+  const farmerBalance$ = balance(db, farmerId);
+  const [consumer, farmer, institution, consumerSettingsRow, productsRows, projectRows, orderRows, ledgerRows, supportRows, supporterRows, incentiveRows, resourceRows, resourceRedemptionRows, changeRequestRows, actionRows, merchantRows, registrationRows, farmerRows, greenFinExperienceRows, greenFinProgressStats, farmerStoryRow, farmerNewsRows, consumerNewsRows, evidenceRows, outcomeRows, procurementRows, integrationRows, verificationRows, adminAccountRows, adminProductRows, adminProcurementRows, parameterRows, auditRows, dataTemplateRows, actionSubmissionRows, consumerBalance, farmerBalance] = await Promise.all([consumer$, farmer$, institution$, consumerSettingsRow$, productsRows$, projectRows$, orderRows$, ledgerRows$, supportRows$, supporterRows$, incentiveRows$, resourceRows$, resourceRedemptionRows$, changeRequestRows$, actionRows$, merchantRows$, registrationRows$, farmerRows$, greenFinExperienceRows$, greenFinProgressStats$, farmerStoryRow$, farmerNewsRows$, consumerNewsRows$, evidenceRows$, outcomeRows$, procurementRows$, integrationRows$, verificationRows$, adminAccountRows$, adminProductRows$, adminProcurementRows$, parameterRows$, auditRows$, dataTemplateRows$, actionSubmissionRows$, consumerBalance$, farmerBalance$]);
+  const greenFinExperienceByFarmer = new Map(greenFinExperienceRows.map((row) => [row.farmer_id, Number(row.experience_total)]));
+  const greenFinForFarmer = (id: unknown) => {
+    const experienceTotal = greenFinExperienceByFarmer.get(String(id)) ?? 0;
+    const level = greenFinExperienceLevel(greenFinRuleEngine, experienceTotal);
+    return { greenFinExperience: experienceTotal, greenFinLevel: level, greenFinLevelLabel: GREENFIN_LEVEL_LABELS[level], greenFinPublicLevel: greenFinPublicLevel(level) };
+  };
   const currentFarmerGreenFin = greenFinForFarmer(farmerId);
   const greenFinProgress = buildGreenFinProgress({
     documentCount: Number(greenFinProgressStats?.document_count ?? 0),
@@ -1562,72 +1623,6 @@ export async function getPlatformSnapshot(db: DbBinding, viewer?: { role: "consu
     dataHealthCount: Number(greenFinProgressStats?.data_health_count ?? 0),
     unresolvedAnomalyCount: Number(greenFinProgressStats?.unresolved_anomaly_count ?? 0),
   });
-  const farmerStoryRow = viewer?.role === "farmer" || !viewer
-    ? await queryOne<Record<string, unknown>>(db, "SELECT fs.*, p.display_name AS farmer_name, p.city, p.district FROM farmer_stories fs JOIN profiles p ON p.id = fs.farmer_id WHERE fs.farmer_id = ?", farmerId)
-    : null;
-  const farmerNewsRows = viewer?.role === "farmer" || !viewer
-    ? await queryAll<Record<string, unknown>>(db, "SELECT fn.*, p.display_name AS farmer_name, p.city, p.district FROM farmer_news fn JOIN profiles p ON p.id = fn.farmer_id WHERE fn.farmer_id = ? ORDER BY fn.updated_at DESC, fn.created_at DESC", farmerId)
-    : [];
-  const consumerNewsRows = viewer?.role === "consumer" || !viewer
-    ? await queryAll<Record<string, unknown>>(db, `SELECT fn.*, p.display_name AS farmer_name, p.city, p.district
-    FROM farmer_news fn JOIN profiles p ON p.id = fn.farmer_id
-    WHERE fn.status = 'published' AND fn.farmer_id IN (
-      SELECT product.farmer_id FROM orders consumer_order JOIN products product ON product.id = consumer_order.product_id WHERE consumer_order.consumer_id = ?
-      UNION
-      SELECT project.farmer_id FROM project_supports support JOIN projects project ON project.id = support.project_id WHERE support.consumer_id = ?
-    )
-    ORDER BY fn.published_at DESC, fn.updated_at DESC LIMIT 20`, consumerId, consumerId)
-    : [];
-  const evidenceRows = viewer?.role === "farmer"
-    ? await queryAll<Record<string, unknown>>(db, "SELECT * FROM evidence WHERE farmer_id = ? ORDER BY submitted_at DESC, id DESC", farmerId)
-    : viewer?.role === "admin" || !viewer
-      ? await queryAll<Record<string, unknown>>(db, "SELECT * FROM evidence ORDER BY submitted_at DESC, id DESC")
-      : [];
-  const outcomeRows = viewer?.role === "farmer"
-    ? await queryAll<Record<string, unknown>>(db, "SELECT * FROM outcome_reports WHERE farmer_id = ? ORDER BY submitted_at DESC, id DESC", farmerId)
-    : viewer?.role === "institution"
-      ? await queryAll<Record<string, unknown>>(db, "SELECT * FROM outcome_reports WHERE institution_id = ? ORDER BY submitted_at DESC, id DESC", institutionId)
-      : viewer?.role === "admin" || !viewer
-        ? await queryAll<Record<string, unknown>>(db, "SELECT * FROM outcome_reports ORDER BY submitted_at DESC, id DESC")
-        : [];
-  const procurementRows = viewer?.role === "institution"
-    ? await queryAll<Record<string, unknown>>(db, "SELECT * FROM procurement_requests WHERE institution_id = ? ORDER BY created_at DESC, id DESC", institutionId)
-    : [];
-  const integrationRows = await queryAll<Record<string, unknown>>(db, "SELECT * FROM integration_settings ORDER BY service_key");
-  const verificationRows = viewer?.role === "admin" || !viewer
-    ? await queryAll<Record<string, unknown>>(db, "SELECT * FROM verification_runs ORDER BY created_at DESC, id DESC LIMIT 30")
-    : [];
-  const adminAccountRows = viewer?.role === "admin" || !viewer
-    ? await queryAll<Record<string, unknown>>(db, `SELECT p.id, p.role, p.display_name, p.city, p.district, p.created_at,
-    COALESCE(ac.email, p.id || '@gfes.tw') AS email,
-    COALESCE(ac.username, '') AS username,
-    COALESCE(ac.account_kind, 'test') AS account_kind,
-    COALESCE(ac.status, 'active') AS account_status,
-    COALESCE((SELECT SUM(pl.delta_points) FROM point_ledger pl WHERE pl.user_id = p.id), 0) AS point_balance
-    FROM profiles p LEFT JOIN account_controls ac ON ac.profile_id = p.id
-    ORDER BY CASE p.role WHEN 'consumer' THEN 1 WHEN 'farmer' THEN 2 ELSE 3 END, p.created_at`)
-    : [];
-  const adminProductRows = viewer?.role === "admin" || !viewer
-    ? await queryAll<Record<string, unknown>>(db, "SELECT p.id, p.title, p.points, p.stock, p.status, p.farmer_id, f.display_name AS farmer_name FROM products p JOIN profiles f ON f.id = p.farmer_id ORDER BY p.created_at DESC, p.id")
-    : [];
-  const adminProcurementRows = viewer?.role === "admin" || !viewer
-    ? await queryAll<Record<string, unknown>>(db, "SELECT pr.*, p.display_name AS institution_name FROM procurement_requests pr JOIN profiles p ON p.id = pr.institution_id ORDER BY pr.created_at DESC, pr.id DESC")
-    : [];
-  const parameterRows = viewer?.role === "admin" || !viewer
-    ? await queryAll<Record<string, unknown>>(db, "SELECT * FROM system_parameters ORDER BY parameter_key")
-    : [];
-  const auditRows = viewer?.role === "admin" || !viewer
-    ? await queryAll<Record<string, unknown>>(db, "SELECT * FROM admin_audit_logs ORDER BY created_at DESC, id DESC LIMIT 60")
-    : [];
-  const dataTemplateRows = viewer?.role === "admin" || !viewer
-    ? await queryAll<Record<string, unknown>>(db, "SELECT * FROM data_templates ORDER BY CASE target_role WHEN 'consumer' THEN 1 WHEN 'farmer' THEN 2 ELSE 3 END, display_name")
-    : [];
-  const actionSubmissionRows = viewer?.role === "consumer"
-    ? await queryAll<Record<string, unknown>>(db, "SELECT * FROM action_submissions WHERE consumer_id = ? ORDER BY submitted_at DESC, id DESC", consumerId)
-    : viewer?.role === "admin" || !viewer
-      ? await queryAll<Record<string, unknown>>(db, "SELECT * FROM action_submissions ORDER BY submitted_at DESC, id DESC")
-      : [];
-
   const productToProject = (row: Record<string, unknown>) => ({
     id: row.id,
     farmerId: row.farmer_id,
@@ -1707,7 +1702,7 @@ export async function getPlatformSnapshot(db: DbBinding, viewer?: { role: "consu
 
   return {
     version: 1,
-    consumer: { id: consumer?.id ?? consumerId, displayName: consumer?.display_name ?? "消費者", city: consumer?.city ?? "台北市", district: consumer?.district ?? "大安區", points: await balance(db, consumerId) },
+    consumer: { id: consumer?.id ?? consumerId, displayName: consumer?.display_name ?? "消費者", city: consumer?.city ?? "台北市", district: consumer?.district ?? "大安區", points: consumerBalance },
     consumerSettings: {
       displayName: consumer?.display_name ?? "消費者",
       contactEmail: String(consumerSettingsRow?.contact_email ?? consumerSettingsRow?.auth_email ?? ""),
@@ -1725,7 +1720,7 @@ export async function getPlatformSnapshot(db: DbBinding, viewer?: { role: "consu
       residenceAddress: String(consumerSettingsRow?.residence_address ?? (consumerId === CONSUMER_ID ? "仁愛路四段示範地址" : "")),
       updatedAt: String(consumerSettingsRow?.updated_at ?? ""),
     },
-    farmer: { id: farmer?.id ?? farmerId, displayName: farmer?.display_name ?? "合作小農", city: farmer?.city ?? "雲林縣", district: farmer?.district ?? "斗六市", points: await balance(db, farmerId) },
+    farmer: { id: farmer?.id ?? farmerId, displayName: farmer?.display_name ?? "合作小農", city: farmer?.city ?? "雲林縣", district: farmer?.district ?? "斗六市", points: farmerBalance, accountKind: farmer?.account_kind ?? "real" },
     greenFin: {
       experienceTotal: currentFarmerGreenFin.greenFinExperience,
       level: currentFarmerGreenFin.greenFinLevel,
@@ -1796,10 +1791,12 @@ export async function getPublicPlatformContent(db: DbBinding) {
   const newsRows = await queryAll<Record<string, unknown>>(db, `SELECT fn.*, p.display_name AS farmer_name, p.city, p.district, COALESCE(ac.account_kind, 'test') AS account_kind
     FROM farmer_news fn JOIN profiles p ON p.id = fn.farmer_id LEFT JOIN account_controls ac ON ac.profile_id = p.id
     WHERE fn.status = 'published' ORDER BY fn.published_at DESC, fn.updated_at DESC LIMIT 12`);
-  const experienceRows = await queryAll<{ farmer_id: string; experience_total: number }>(db,
-    "SELECT farmer_id, COALESCE(SUM(effective_value), 0) AS experience_total FROM greenfin_experience_transactions WHERE rule_version = ? GROUP BY farmer_id",
-    greenFinRuleEngine.version,
-  );
+  const visibleFarmerIds = [...new Set([...storyRows, ...newsRows].map((row) => String(row.farmer_id)))];
+  const experienceRows = visibleFarmerIds.length
+    ? await queryAll<{ farmer_id: string; experience_total: number }>(db,
+      `SELECT farmer_id, COALESCE(SUM(effective_value), 0) AS experience_total FROM greenfin_experience_transactions WHERE rule_version = ? AND farmer_id IN (${visibleFarmerIds.map(() => "?").join(",")}) GROUP BY farmer_id`,
+      greenFinRuleEngine.version, ...visibleFarmerIds)
+    : [];
   const experienceByFarmer = new Map(experienceRows.map((row) => [row.farmer_id, Number(row.experience_total)]));
   const publicGreenFin = (farmerId: unknown) => {
     const greenFinExperience = experienceByFarmer.get(String(farmerId)) ?? 0;

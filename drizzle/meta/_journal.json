@@ -176,6 +176,13 @@
       "when": 1789572783892,
       "tag": "0024_late_retro_girl",
       "breakpoints": true
+    },
+    {
+      "idx": 25,
+      "version": "6",
+      "when": 1796929200000,
+      "tag": "0025_security_performance",
+      "breakpoints": true
     }
   ]
 }

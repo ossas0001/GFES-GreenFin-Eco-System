@@ -1,5 +1,5 @@
 import { AuthError, requireAuth } from "../../../../db/auth";
-import { ensurePlatformSchema, getPlatformDb } from "../../../../db/platform";
+import { getPlatformDb } from "../../../../db/platform";
 import { requireActiveGreenFinAuthorization } from "../../../../worker/greenfin/authorization";
 import { greenFinAuditStatement } from "../../../../worker/greenfin/audit";
 import { buildGreenFinTracePackage } from "../../../../worker/greenfin/traceability";
@@ -18,7 +18,7 @@ export async function POST(request: Request) {
     const session = await requireAuth(request, ["institution"], true);
     const body = await request.json() as { authorizationId?: string };
     const authorizationId = String(body.authorizationId ?? "");
-    const db = await getPlatformDb(); await ensurePlatformSchema(db);
+    const db = await getPlatformDb();
     const { authorization, scopes } = await requireActiveGreenFinAuthorization(db, authorizationId, session.profileId);
     const traceability = await buildGreenFinTracePackage(db, authorization.farmer_id, scopes);
     const generatedAt = new Date().toISOString();

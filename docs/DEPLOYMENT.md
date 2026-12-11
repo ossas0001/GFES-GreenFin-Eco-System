@@ -89,3 +89,11 @@ No further GitHub or Cloudflare credential is needed for the deployed Demo. Do n
 - Fix: uploaded the clean mobile-navigation build without deploying (`7d2567b1`), the owner added the secret with `wrangler versions secret put` (`967d5a8c`), then deployed it with `wrangler versions deploy 967d5a8c@100%`.
 - Current Worker: `967d5a8c-1b13-4028-8f41-1d4f50df5031`. APIs respond normally, new stylesheet served, owner confirmed Google login succeeds.
 - Rule going forward: after any rollback, do not `wrangler deploy` directly if secrets changed; upload the version, add secrets with `wrangler versions secret put`, then deploy that version.
+
+## 2026-12-11 hardening release
+
+- Apply `drizzle/0025_security_performance.sql` to the remote D1 **before** deploying the Worker: login, registration and all API writes now record per-IP counters in `request_rate_limits`, and the migration also adds the missing indexes.
+  `npx wrangler d1 migrations apply gfes-greenfin-eco-system-db --remote`
+- Runtime schema creation and demo seeding are skipped unless `GFES_ENABLE_DEMO_SEED=true`. Production leaves it unset, so requests no longer run CREATE TABLE／seed checks; schema changes must ship as drizzle migrations.
+- `GFES_ENABLE_TEST_LOGINS` is `"true"` in `wrangler.jsonc` because the public site is still a trial using the `*001` test accounts. Set it to `"false"` before a real launch; test accounts (`account_kind = 'test'`) then cannot sign in and existing test sessions stop working.
+- Local run for the hardening tests: `npm run build`, then `npx wrangler dev --config dist/server/wrangler.json --local --port 4310 --persist-to .wrangler/state --var GFES_ENABLE_TEST_LOGINS:true --var GFES_ENABLE_DEMO_SEED:true` on a fresh state directory (first run seeds), then `npm run test:hardening:local`.

@@ -1,0 +1,17 @@
+2026-12-11 — Load, security and layout audit with hardening fixes
+
+Scope: tablet／desktop layout, click-through of every page, local attack probes, load test and code review of overload hotspots.
+
+Changes
+- Snapshot API: the 35 independent D1 reads (plus two balances) in getPlatformSnapshot now run concurrently instead of one after another; every login, page refresh and write returns this snapshot.
+- Per-request schema work: production no longer runs CREATE TABLE／seed checks on every request (GFES_ENABLE_DEMO_SEED gate); duplicate ensurePlatformSchema calls removed from the GreenFin routes. Schema comes from drizzle migrations; 0025 adds the rate-limit table and missing indexes (evidence, projects and outcome_reports by farmer, and others).
+- Abuse limits: per-IP limits on login (90/min), registration (10/h) and every other API write (240/min); request bodies are counted while streaming (128 KB JSON, 11 MB uploads); anonymous uploads refused before the body is read.
+- Security headers: full Content-Security-Policy (default-src 'self', object-src 'none', base-uri, form-action, frame-ancestors), private API responses never cached.
+- Auth: failed-login counter increments atomically; malformed cookies return 401 instead of 500; expired sessions compared in one timestamp format; suspended admins lose their session; test accounts gated by GFES_ENABLE_TEST_LOGINS (kept "true" in wrangler.jsonc while the site is a trial).
+- GreenFin: self-uploaded documents can only claim source level V1; action dates must be real calendar dates; evidence lists capped at 20; field corrections capped at 50; fixture loader limited to test accounts; results and bank cases return only the latest indicator／Data Health row per type.
+- Data scope: institutions only see their own incentive programmes; change requests filtered to the viewer; integration settings only sent to admins; public page reads experience only for farmers it shows.
+- UI: the sidebar logo no longer logs the user out — it returns to the role's overview (admin: operations dashboard).
+- Removed dead code: unused ChatGPT header-auth helper (app/chatgpt-auth.ts), template examples/d1 notes app, unused drizzle getDb helper, the redeem_merchant action entry whose handler no longer exists.
+- Tests: rendered-html test stubs the cloudflare:workers module for Node; hardening-local test ignores wrangler's metadata database.
+
+Results are recorded in logs/test-results/2026-12-11-audit.md.
