@@ -10,7 +10,10 @@
     "enabled": true
   },
   "vars": {
-    "GOOGLE_REDIRECT_URI": "https://gfes-green-consumption.pages.dev/api/auth/google/callback"
+    "GOOGLE_REDIRECT_URI": "https://gfes-green-consumption.pages.dev/api/auth/google/callback",
+    // The public site is still a trial: keep the consumer001/farmer001/institution001/admin001 test logins working.
+    // Set to "false" before a real launch; demo seeding stays off in production (schema comes from drizzle migrations).
+    "GFES_ENABLE_TEST_LOGINS": "true"
   },
   "d1_databases": [
     {

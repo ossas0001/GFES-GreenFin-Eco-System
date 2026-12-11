@@ -1,6 +1,15 @@
 import assert from "node:assert/strict";
 import { access, readFile } from "node:fs/promises";
+import { registerHooks } from "node:module";
 import test from "node:test";
+
+// The production bundle imports the Workers runtime module at top level; Node has no such scheme, so serve an empty env for this render test.
+registerHooks({
+  resolve(specifier, context, nextResolve) {
+    if (specifier === "cloudflare:workers") return { url: "data:text/javascript,export const env = {}; export default {};", shortCircuit: true };
+    return nextResolve(specifier, context);
+  },
+});
 
 const templateRoot = new URL("../", import.meta.url);
 

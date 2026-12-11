@@ -1,7 +1,7 @@
 import { AuthError, requireAuth } from "../../../../db/auth";
-import { ensurePlatformSchema, getPlatformDb } from "../../../../db/platform";
+import { getPlatformDb } from "../../../../db/platform";
 import { greenFinAuditStatement } from "../../../../worker/greenfin/audit";
-import { isGreenFinDataDomain, isGreenFinSourceLevel, type GreenFinDataDomain } from "../../../../worker/greenfin/domain";
+import { isGreenFinDataDomain, type GreenFinDataDomain } from "../../../../worker/greenfin/domain";
 import { inspectGreenFinFile, safeGreenFinFilename, validateGreenFinFile } from "../../../../worker/greenfin/services/documents/file";
 import { normalizeGreenFinValue, recordTypeForDomain } from "../../../../worker/greenfin/services/documents/normalization";
 import { getOcrProvider } from "../../../../worker/greenfin/services/ocr/provider";
@@ -39,12 +39,12 @@ export async function POST(request: Request) {
     const file = fileValue as File;
     const domainValue = String(form.get("domain") ?? "");
     const sourceLevelValue = String(form.get("sourceLevel") ?? "V1");
+    if (sourceLevelValue !== "V1") return Response.json({ error: "自行上傳的文件只能標示 V1；第三方來源須由核驗流程認定" }, { status: 400 });
     const uploadNote = String(form.get("uploadNote") ?? "").trim().slice(0, 1000);
     if (!isGreenFinDataDomain(domainValue)) return Response.json({ error: "無效的 GreenFin 資料領域" }, { status: 400 });
-    const sourceLevel = isGreenFinSourceLevel(sourceLevelValue) ? sourceLevelValue : "V1";
+    const sourceLevel = "V1";
     const { bytes, sha256, contentType } = await inspectGreenFinFile(file);
     const db = await getPlatformDb();
-    await ensurePlatformSchema(db);
     const duplicate = await db.prepare("SELECT id, status FROM greenfin_documents WHERE farmer_id = ? AND file_sha256 = ?")
       .bind(session.profileId, sha256).first<{ id: string; status: string }>();
     if (duplicate) return Response.json({ ok: true, duplicate: true, documentId: duplicate.id, status: duplicate.status });
@@ -84,7 +84,6 @@ export async function GET(request: Request) {
   try {
     const session = await requireAuth(request, ["farmer", "admin", "institution"]);
     const db = await getPlatformDb();
-    await ensurePlatformSchema(db);
     if (session.role === "institution" && session.profileId !== "institution-001") return Response.json({ error: "目前帳號沒有 GreenFin 文件審批權限" }, { status: 403 });
     const documentId = new URL(request.url).searchParams.get("documentId");
     if (!documentId) {
@@ -161,6 +160,7 @@ export async function PUT(request: Request) {
     if (!document) return Response.json({ error: "找不到 GreenFin 文件" }, { status: 404 });
     if (!new Set(["OCR_COMPLETED", "FIELDS_CONFIRMED"]).has(document.status)) return Response.json({ error: "目前文件狀態不可修改 OCR 欄位" }, { status: 409 });
 
+    if (!corrections || typeof corrections !== "object" || Array.isArray(corrections) || Object.keys(corrections).length > 50) return Response.json({ error: "欄位修正格式無效，單次最多 50 欄" }, { status: 400 });
     const fieldIds = Object.keys(corrections);
     const statements = fieldIds.map((fieldId) => db.prepare(`UPDATE greenfin_document_fields
       SET raw_value = ?, manually_corrected = 1, updated_at = CURRENT_TIMESTAMP

@@ -1,20 +1,6 @@
 "use client";
 
-import { type FormEvent, useEffect, useMemo, useState } from "react";
-import {
-  Area,
-  AreaChart,
-  Bar,
-  BarChart,
-  CartesianGrid,
-  Cell,
-  Pie,
-  PieChart,
-  ResponsiveContainer,
-  Tooltip,
-  XAxis,
-  YAxis,
-} from "recharts";
+import { type FormEvent, lazy, Suspense, useEffect, useMemo, useState } from "react";
 import {
   ArrowDown,
   ArrowLeft,
@@ -297,7 +283,7 @@ type BackendSnapshot = {
   version: number;
   consumer: { id: string; displayName: string; city: string; district: string; points: number };
   consumerSettings: ConsumerSettings;
-  farmer: { id: string; displayName: string; city: string; district: string; points: number };
+  farmer: { id: string; displayName: string; city: string; district: string; points: number; accountKind?: string };
   greenFin: GreenFinProgressSummary;
   institution: { id: string; displayName: string; city: string; district: string };
   products: FarmerProduct[];
@@ -1073,6 +1059,8 @@ function RoleExperiencePage({ role, onLogin, children }: { role: "farmer" | "ins
   const content = roleExperienceContent[role];
   const RoleIcon = content.icon;
   return <div className={`site-shell role-experience-site role-experience-${role}`}>
+    {/* The logo leaves this role portal for the consumer site, which is a separate page load. */}
+    {/* eslint-disable-next-line @next/next/no-location-assign-relative-destination */}
     <header className="topbar role-experience-topbar"><nav className="container nav"><button className="brand brand-button" onClick={() => window.location.assign("/")}><Brand /></button><button className="button button-primary" onClick={onLogin}><User />登入{loginRoles[role].label}</button></nav></header>
     <main className="role-experience-main"><section className="container role-experience-hero"><div className="role-experience-copy"><span className="eyebrow">{content.eyebrow}</span><div className="role-experience-icon"><RoleIcon /></div><h1>{content.title}</h1><p>{content.description}</p><div className="role-experience-actions"><button className="button button-primary" onClick={onLogin}>開始體驗<ArrowRight /></button><button className="button button-secondary" onClick={onLogin}><User />登入既有帳號</button></div><small>點擊後才會開啟登入／註冊畫面；瀏覽本頁不會要求登入。</small></div><div className="role-experience-preview" aria-label={`${loginRoles[role].label}功能預覽`}><header><span><RoleIcon /></span><div><small>ROLE EXPERIENCE</small><h2>{loginRoles[role].label}</h2></div></header><div className="role-experience-feature-list">{content.features.map((feature) => { const FeatureIcon = feature.icon; return <article key={feature.title}><span><FeatureIcon /></span><div><h3>{feature.title}</h3><p>{feature.note}</p></div><CheckCircle2 /></article>; })}</div><div className="role-experience-boundary"><LockKeyhole /><span><b>資料與權限依角色隔離</b><small>正式功能需登入後才會讀取你的專屬資料。</small></span></div></div></section></main>
     {children}
@@ -1421,6 +1409,8 @@ export function GreenPlatformApp({ initialPortal, initialSessionExpected = false
         setAccountLoading(false);
       }
     })();
+    // Session restore runs once per portal/retry; loginRole and refreshBackend change on every login and must not re-trigger it.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [initialPortal, initialSessionExpected, sessionRestoreAttempt]);
 
   useEffect(() => {
@@ -1457,12 +1447,12 @@ export function GreenPlatformApp({ initialPortal, initialSessionExpected = false
   }, [screen, adminMode, role, consumerPage, farmerPage, institutionPage]);
 
   useEffect(() => {
-    if (heroPaused || window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+    if (screen !== "home" || heroPaused || window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
     const timer = window.setInterval(() => {
       setHeroSlide((current) => (current + 1) % heroSlides.length);
     }, 5200);
     return () => window.clearInterval(timer);
-  }, [heroPaused]);
+  }, [heroPaused, screen]);
 
   const supported = supportedProjectIds.length > 0;
   const redeemed = redeemedProjectIds.length > 0;
@@ -1593,10 +1583,6 @@ export function GreenPlatformApp({ initialPortal, initialSessionExpected = false
     if (!snapshot) return;
     setModal(null);
     setToast(`${values.name} 已寫入後台激勵計畫`);
-  }
-  function openPortfolio(name = farmers[0].name) {
-    setSelectedFarmerName(name);
-    setModal("portfolio");
   }
 
   function openLocalProject(id: string) {
@@ -1942,6 +1928,8 @@ export function GreenPlatformApp({ initialPortal, initialSessionExpected = false
               return;
             }
             setGoogleRedirecting(true);
+            // A full navigation is required: the OAuth start is a server redirect, not a client route.
+            // eslint-disable-next-line @next/next/no-location-assign-relative-destination
             window.setTimeout(() => window.location.assign(`/api/auth/google?role=${encodeURIComponent(selectedRole)}`), 30);
           }}
         />
@@ -2069,7 +2057,7 @@ export function GreenPlatformApp({ initialPortal, initialSessionExpected = false
       <div className="site-shell dashboard-shell">
         <div className="dashboard">
           <aside className="sidebar">
-            <button className="brand brand-button" onClick={backHome}><Brand /></button>
+            <button className="brand brand-button" aria-label="回到總覽" onClick={() => openRoleWorkspace(role)}><Brand /></button>
             <div className="side-role"><span>目前登入角色</span><strong>{roles[role].label}</strong></div>
             <nav className="side-nav">
               <button
@@ -2277,6 +2265,7 @@ export function GreenPlatformApp({ initialPortal, initialSessionExpected = false
             )}
             {role === "farmer" && farmerPage === "greenfin" && (
               <FarmerGreenFinPage
+                canLoadDemo={backendState?.farmer.accountKind === "test"}
                 busy={backendBusy}
                 csrfToken={csrfToken}
                 role={requestRole}
@@ -2859,7 +2848,6 @@ function AdminDashboard({
   }
 
   const roleName = (role: string) => role === "consumer" ? "消費者" : role === "farmer" ? "合作小農" : role === "admin" ? "平台管理員" : "銀行／政府／企業";
-  const statusName = (status: string) => ({ active: "啟用", pending: "待審核", suspended: "停權", hidden: "隱藏", sold_out: "售罄", funding: "募集中", review: "審核中", completed: "已完成" } as Record<string, string>)[status] ?? status;
   const actionName = (action: string) => ({ update_account: "更新帳號", send_points: "發送綠點", update_product: "調整商品", update_project: "調整專案", update_incentive: "調整激勵計畫", update_procurement: "調整採購需求", update_parameter: "修改系統參數", update_data_template: "更新範例資料", generate_data_template: "產生正式範例", view_action_submission: "查看行動證明", review_action_submission: "審核行動證明" } as Record<string, string>)[action] ?? action;
 
   function downloadDataTemplate(template: BackendSnapshot["admin"]["dataTemplates"][number]) {
@@ -2913,7 +2901,7 @@ function AdminDashboard({
   return (
     <div className="admin-shell">
       <aside className="admin-sidebar">
-        <button className="brand brand-button admin-brand" onClick={onExit}><Brand /></button>
+        <button className="brand brand-button admin-brand" aria-label="回到營運儀表板" onClick={() => setSection("overview")}><Brand /></button>
         <div className="admin-identity"><span><Monitor /></span><div><small>已登入</small><strong>平台管理員</strong></div></div>
         <nav>
           <button className={section === "overview" ? "active" : ""} onClick={() => setSection("overview")}><Home />營運總覽</button>
@@ -3381,10 +3369,8 @@ function ConsumerSettingsPage({ settings, busy, onSave }: { settings: ConsumerSe
 function ConsumerDashboard({
   points,
   supportedItems,
-  redeemed,
   period,
   setPeriod,
-  lastRedeemedId,
   onInvoice,
   onReceipt,
   ledger,
@@ -3524,16 +3510,7 @@ function ConsumerDashboard({
           ))}
         </div>
       }>
-        <Chart>
-          <AreaChart data={visiblePointHistory}>
-            <defs><linearGradient id="pointFill" x1="0" y1="0" x2="0" y2="1"><stop offset="5%" stopColor="#2d7250" stopOpacity=".32" /><stop offset="95%" stopColor="#2d7250" stopOpacity="0" /></linearGradient></defs>
-            <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#e7ebe4" />
-            <XAxis dataKey="month" axisLine={false} tickLine={false} />
-            <YAxis axisLine={false} tickLine={false} />
-            <Tooltip />
-            <Area type="monotone" dataKey="points" name="取得綠點" stroke="#2d7250" strokeWidth={3} fill="url(#pointFill)" />
-          </AreaChart>
-        </Chart>
+        <Suspense fallback={<div className="chart" />}><PointsAreaChart data={visiblePointHistory} /></Suspense>
       </Panel>
 
       <Panel className="span-12" title="你支持的小農最新消息" note="依你曾購買商品或支持改善專案的小農自動推播">
@@ -4088,7 +4065,7 @@ function InstitutionDashboard({
       </div>
       <div className="dashboard-grid">
         <Panel className="span-8" title="本帳戶綠點激勵計畫" note="只顯示目前登入單位建立的計畫與預算">
-          <div className="institution-budget-desktop"><Chart><BarChart data={chartData}><CartesianGrid strokeDasharray="3 3" vertical={false} /><XAxis dataKey="name" axisLine={false} tickLine={false} interval={0} minTickGap={0} height={42} tickMargin={8} tick={{ fontSize: 12 }} tickFormatter={(value) => institutionBudgetLabel(String(value))} /><YAxis axisLine={false} tickLine={false} /><Tooltip /><Bar dataKey="funds" name="計畫預算" fill="#2d7250" radius={[8, 8, 0, 0]} /></BarChart></Chart></div>
+          <div className="institution-budget-desktop"><Suspense fallback={<div className="chart" />}><BudgetBarChart data={chartData} labelFor={institutionBudgetLabel} /></Suspense></div>
           <InstitutionMobileBudgetChart data={chartData} />
         </Panel>
         <Panel className="span-4" title="帳戶履約概況" note="農業資源兌換與成果審核">
@@ -4476,8 +4453,8 @@ const greenFinDocumentStatusLabels: Record<string, string> = {
   VERIFIED: "已完成核驗",
 };
 
-function FarmerGreenFinPage({ busy, csrfToken, role, onUpload, onChanged, onToast }: {
-  busy: boolean; csrfToken: string; role: LoginRole;
+function FarmerGreenFinPage({ busy, csrfToken, role, canLoadDemo, onUpload, onChanged, onToast }: {
+  canLoadDemo: boolean; busy: boolean; csrfToken: string; role: LoginRole;
   onUpload: (domain: string, uploadNote: string, file: File) => Promise<boolean>;
   onChanged: () => Promise<boolean>;
   onToast: (message: string) => void;
@@ -4505,6 +4482,8 @@ function FarmerGreenFinPage({ busy, csrfToken, role, onUpload, onChanged, onToas
     const [documentsResponse, resultsResponse, actionsResponse, authorizationsResponse] = await Promise.all([
       fetch("/api/greenfin/documents", { headers }), fetch("/api/greenfin/results", { headers }), fetch("/api/greenfin/actions", { headers }), fetch("/api/greenfin/authorizations", { headers }),
     ]);
+    const failed = [documentsResponse, resultsResponse, actionsResponse, authorizationsResponse].find((response) => !response.ok);
+    if (failed) throw new Error(((await failed.json()) as { error?: string }).error || "GreenFin 資料載入失敗，請稍後重試");
     if (documentsResponse.ok) setDocuments(((await documentsResponse.json()) as { documents: GreenFinDocumentRow[] }).documents);
     if (resultsResponse.ok) setResults(await resultsResponse.json() as GreenFinResultPayload);
     if (actionsResponse.ok) {
@@ -4518,7 +4497,7 @@ function FarmerGreenFinPage({ busy, csrfToken, role, onUpload, onChanged, onToas
     }
   }
   useEffect(() => {
-    const timer = window.setTimeout(() => { void loadGreenFin(); }, 0);
+    const timer = window.setTimeout(() => { void loadGreenFin().catch((error) => onToast(error instanceof Error ? error.message : "GreenFin 資料載入失敗")); }, 0);
     return () => window.clearTimeout(timer);
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -4594,7 +4573,7 @@ function FarmerGreenFinPage({ busy, csrfToken, role, onUpload, onChanged, onToas
   const health = latestBy(results.dataHealth, "domain");
   const summary = results.summary;
   const experienceTotal = summary?.total ?? 0;
-  const pendingDocuments = documents.filter((document) => document.status !== "VERIFIED");
+  const pendingDocuments = documents.filter((document) => !["VERIFIED", "APPROVED"].includes(document.status));
   function openPendingDocuments() {
     setSection("documents");
     if (pendingDocuments[0]) void openDocument(pendingDocuments[0].id);
@@ -4621,7 +4600,7 @@ function FarmerGreenFinPage({ busy, csrfToken, role, onUpload, onChanged, onToas
     {section === "documents" && <>
       <Panel className="span-5" title="上傳原始文件" note="原檔存 R2；上傳後自動 OCR 辨識欄位">
         <form className="farmer-evidence-upload" onSubmit={submit}><label>資料領域<select value={domain} onChange={(event) => setDomain(event.target.value)}>{greenFinDomains.map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></label><label>文件說明<textarea value={note} onChange={(event) => setNote(event.target.value)} maxLength={1000} /></label><div className="upload-box"><Upload /><b>{file?.name ?? "選擇 PDF、PNG、JPG 或 HEIC"}</b><small>檔案上限 10 MB；上傳後須人工確認 OCR 欄位</small><input type="file" accept=".pdf,.png,.jpg,.jpeg,.heic,application/pdf,image/png,image/jpeg,image/heic,image/heif" onChange={(event) => setFile(event.target.files?.[0] ?? null)} /></div><button className="button button-primary button-block" disabled={busy || working || !file}>上傳並執行 OCR 辨識</button></form>
-        <div className="greenfin-demo-loader"><BadgeCheck /><div><b>需要可操作的範例文件？</b><small>建立一份待補件與一份已核驗文件，可直接演練核驗流程。</small></div><button type="button" className="button button-secondary" disabled={working} onClick={() => void loadDemoVerificationData()}>{working ? "建立中…" : "載入範例核驗資料"}</button></div>
+        {canLoadDemo && <div className="greenfin-demo-loader"><BadgeCheck /><div><b>需要可操作的範例文件？</b><small>建立一份待補件與一份已核驗文件，可直接演練核驗流程。</small></div><button type="button" className="button button-secondary" disabled={working} onClick={() => void loadDemoVerificationData()}>{working ? "建立中…" : "載入範例核驗資料"}</button></div>}
       </Panel>
       <Panel className="span-7" title="文件處理佇列" note={`${documents.length} 份文件・${pendingDocuments.length} 份待處理`}>
         {documents.length ? <div className="evidence-list">{documents.map((document) => <article className={`evidence-item greenfin-document-row ${documentDetail?.document.id === document.id ? "selected" : ""}`} key={document.id}><div><strong>{document.original_name}</strong><small>{greenFinDomains.find(([key]) => key === document.domain)?.[1] ?? document.domain}・{document.source_level}</small><span className={`status-pill ${document.status === "VERIFIED" ? "" : "waiting"}`}>{greenFinDocumentStatusLabels[document.status] ?? document.status}</span>{document.review_decision && <small>政府審批：{document.review_decision === "PENDING" ? "待審批" : document.review_decision === "APPROVED" ? "已核准" : "退回補件"}</small>}</div><button className="button button-secondary" disabled={detailLoading} onClick={() => void openDocument(document.id)}>{document.status === "VERIFIED" ? "查看核驗結果" : "查看與補件"}</button></article>)}</div> : <p className="empty-copy">尚未上傳 GreenFin 文件，可從左側上傳或載入範例核驗資料。</p>}
@@ -4636,8 +4615,8 @@ function FarmerGreenFinPage({ busy, csrfToken, role, onUpload, onChanged, onToas
         <div className="greenfin-document-actions"><button className="button button-secondary" onClick={() => setDocumentDetail(null)}>關閉詳情</button>{!(["PENDING", "APPROVED"] as const).some((status) => status === documentDetail.reviewState) && <button className="button button-secondary" disabled={working} onClick={() => void processDocument("/api/greenfin/documents", "PATCH", { documentId: documentDetail.document.id, reviewRequest: true }, "文件已送交政府端審批", documentDetail.document.id)}>{documentDetail.reviewState === "REJECTED" ? "重新送交政府審批" : "送交政府審批"}</button>}{documentDetail.document.status === "OCR_COMPLETED" && <button className="button button-primary" disabled={working} onClick={() => void processDocument("/api/greenfin/documents", "PUT", { documentId: documentDetail.document.id, corrections: fieldDraft }, "補件欄位已確認", documentDetail.document.id)}>確認欄位並送出補件</button>}{documentDetail.document.status === "FIELDS_CONFIRMED" && <button className="button button-primary" disabled={working} onClick={() => void processDocument("/api/greenfin/documents", "PATCH", { documentId: documentDetail.document.id }, "文件已完成標準化", documentDetail.document.id)}>執行標準化</button>}{documentDetail.document.status === "NORMALIZED" && <button className="button button-primary" disabled={working} onClick={() => void processDocument("/api/greenfin/verification", "POST", { documentId: documentDetail.document.id }, "來源核驗與異常檢查完成", documentDetail.document.id)}>執行來源核驗</button>}{documentDetail.document.status === "VERIFIED" && <span className="greenfin-complete-label"><CheckCircle2 />已完成核驗</span>}</div>
       </Panel>}
     </>}
-    {section === "actions" && <><Panel className="span-5" title="新增綠色行動" note="行動等級基礎值為 20／50／100；須附已核驗佐證，實際認列依來源等級"><form className="farmer-evidence-upload" onSubmit={(event) => { event.preventDefault(); void mutate("/api/greenfin/actions", "POST", actionDraft, "綠色行動已建立").then(() => setActionDraft((current) => ({ ...current, description: "", evidenceRecordIds: [] }))); }}><label>構面<select value={actionDraft.dimension} onChange={(event) => setActionDraft((current) => ({ ...current, dimension: event.target.value }))}>{["減量", "增匯", "循環", "綠色治理"].map((value) => <option key={value}>{value}</option>)}</select></label><label>行動等級<select value={actionDraft.actionLevel} onChange={(event) => setActionDraft((current) => ({ ...current, actionLevel: event.target.value }))}><option value="BASIC">單次基礎行為・20</option><option value="SUSTAINED">持續性措施・50</option><option value="CERTIFIED">正式驗證／重大投入・100</option></select></label><label>執行日期<input type="date" value={actionDraft.actionDate} max={localDateInput()} onChange={(event) => setActionDraft((current) => ({ ...current, actionDate: event.target.value }))} /></label><fieldset className="greenfin-evidence-picker"><legend>佐證文件（必選，須已完成核驗）</legend>{evidenceRecords.length ? evidenceRecords.map((record) => <label key={record.id} className="greenfin-evidence-option"><input type="checkbox" checked={actionDraft.evidenceRecordIds.includes(record.id)} onChange={(event) => setActionDraft((current) => ({ ...current, evidenceRecordIds: event.target.checked ? [...current.evidenceRecordIds, record.id] : current.evidenceRecordIds.filter((id) => id !== record.id) }))} /><span>{record.original_name}<small>{greenFinDomains.find(([key]) => key === record.domain)?.[1] ?? record.domain}・{record.source_level}</small></span></label>) : <p className="empty-copy">尚無已核驗文件，請先到「文件與 OCR」完成上傳與來源核驗。</p>}</fieldset><label>說明<textarea required maxLength={500} value={actionDraft.description} onChange={(event) => setActionDraft((current) => ({ ...current, description: event.target.value }))} /></label><button className="button button-primary button-block" disabled={working || !actionDraft.description.trim() || !actionDraft.evidenceRecordIds.length}>建立綠色行動</button></form></Panel><Panel className="span-7" title="行動紀錄" note={`${actions.filter((item) => item.is_active).length} 筆有效行動`}><div className="evidence-list">{actions.length ? actions.map((item) => <Evidence key={item.id} title={`${item.dimension}・${item.description}`} note={`${item.action_level}・${item.action_date}${(JSON.parse(item.evidence_record_ids_json || "[]") as string[]).length ? "" : "・無佐證，不認列經驗值"}`} done={Boolean(item.is_active) && (JSON.parse(item.evidence_record_ids_json || "[]") as string[]).length > 0} />) : <p className="empty-copy">尚未建立綠色行動。</p>}</div></Panel></>}
-    {section === "authorizations" && <><Panel className="span-5" title="建立機構授權" note="授權可隨時撤銷；單次期間最長 366 天"><form className="farmer-evidence-upload" onSubmit={(event) => { event.preventDefault(); void mutate("/api/greenfin/authorizations", "POST", authorizationDraft, "GreenFin 機構授權已建立"); }}><label>授權機構<select required value={authorizationDraft.institutionId} onChange={(event) => setAuthorizationDraft((current) => ({ ...current, institutionId: event.target.value }))}><option value="">請選擇機構</option>{institutions.map((item) => <option key={item.id} value={item.id}>{item.display_name}</option>)}</select></label><label>授權目的<textarea required maxLength={500} value={authorizationDraft.purpose} onChange={(event) => setAuthorizationDraft((current) => ({ ...current, purpose: event.target.value }))} /></label><div className="form-grid"><label>開始日期<input type="date" value={authorizationDraft.startAt} onChange={(event) => setAuthorizationDraft((current) => ({ ...current, startAt: event.target.value }))} /></label><label>到期日期<input type="date" min={authorizationDraft.startAt} value={authorizationDraft.expireAt} onChange={(event) => setAuthorizationDraft((current) => ({ ...current, expireAt: event.target.value }))} /></label></div><fieldset><legend>資料範圍</legend>{[["EXPERIENCE", "綠色經驗值"], ["INDICATORS", "四大指標"], ["DATA_HEALTH", "Data Health"]].map(([value, label]) => <label key={value}><input type="checkbox" checked={authorizationDraft.dataScope.includes(value)} onChange={(event) => setAuthorizationDraft((current) => ({ ...current, dataScope: event.target.checked ? [...current.dataScope, value] : current.dataScope.filter((scope) => scope !== value) }))} />{label}</label>)}</fieldset><button className="button button-primary button-block" disabled={working || !authorizationDraft.institutionId || !authorizationDraft.dataScope.length}>建立限期授權</button></form></Panel><Panel className="span-7" title="授權紀錄" note="機構、資料範圍、期間與撤銷狀態均由後端檢核"><div className="evidence-list">{authorizations.length ? authorizations.map((item) => { const scopes = JSON.parse(item.data_scope_json) as string[]; const active = item.status === "ACTIVE" && !item.revoked_at && new Date(item.expire_at).valueOf() > currentTime; return <article className="evidence-item" key={item.id}><div><strong>{item.institution_name}</strong><small>{item.purpose}</small><small>{scopes.map((scope) => greenFinScopeLabels[scope] ?? scope).join("・")}・{item.start_at.slice(0, 10)} 至 {item.expire_at.slice(0, 10)}</small></div><div className="inline-actions"><span className={`status-pill ${active ? "" : "waiting"}`}>{active ? "有效" : item.status === "REVOKED" ? "已撤銷" : "已到期"}</span>{active && <button type="button" className="text-button" onClick={() => { if (window.confirm(`確認撤銷對 ${item.institution_name} 的 GreenFin 授權？`)) void mutate(`/api/greenfin/authorizations?authorizationId=${encodeURIComponent(item.id)}`, "DELETE", {}, "GreenFin 授權已撤銷"); }}>撤銷</button>}</div></article>; }) : <p className="empty-copy">尚未建立任何機構授權。</p>}</div></Panel></>}
+    {section === "actions" && <><Panel className="span-5" title="新增綠色行動" note="行動等級基礎值為 20／50／100；須附已核驗佐證，實際認列依來源等級"><form className="farmer-evidence-upload" onSubmit={(event) => { event.preventDefault(); void mutate("/api/greenfin/actions", "POST", actionDraft, "綠色行動已建立").then((saved) => { if (saved) setActionDraft((current) => ({ ...current, description: "", evidenceRecordIds: [] })); }); }}><label>構面<select value={actionDraft.dimension} onChange={(event) => setActionDraft((current) => ({ ...current, dimension: event.target.value }))}>{["減量", "增匯", "循環", "綠色治理"].map((value) => <option key={value}>{value}</option>)}</select></label><label>行動等級<select value={actionDraft.actionLevel} onChange={(event) => setActionDraft((current) => ({ ...current, actionLevel: event.target.value }))}><option value="BASIC">單次基礎行為・20</option><option value="SUSTAINED">持續性措施・50</option><option value="CERTIFIED">正式驗證／重大投入・100</option></select></label><label>執行日期<input type="date" value={actionDraft.actionDate} max={localDateInput()} onChange={(event) => setActionDraft((current) => ({ ...current, actionDate: event.target.value }))} /></label><fieldset className="greenfin-evidence-picker"><legend>佐證文件（必選，須已完成核驗）</legend>{evidenceRecords.length ? evidenceRecords.map((record) => <label key={record.id} className="greenfin-evidence-option"><input type="checkbox" checked={actionDraft.evidenceRecordIds.includes(record.id)} onChange={(event) => setActionDraft((current) => ({ ...current, evidenceRecordIds: event.target.checked ? [...current.evidenceRecordIds, record.id] : current.evidenceRecordIds.filter((id) => id !== record.id) }))} /><span>{record.original_name}<small>{greenFinDomains.find(([key]) => key === record.domain)?.[1] ?? record.domain}・{record.source_level}</small></span></label>) : <p className="empty-copy">尚無已核驗文件，請先到「文件與 OCR」完成上傳與來源核驗。</p>}</fieldset><label>說明<textarea required maxLength={500} value={actionDraft.description} onChange={(event) => setActionDraft((current) => ({ ...current, description: event.target.value }))} /></label><button className="button button-primary button-block" disabled={working || !actionDraft.description.trim() || !actionDraft.evidenceRecordIds.length}>建立綠色行動</button></form></Panel><Panel className="span-7" title="行動紀錄" note={`${actions.filter((item) => item.is_active).length} 筆有效行動`}><div className="evidence-list">{actions.length ? actions.map((item) => <Evidence key={item.id} title={`${item.dimension}・${item.description}`} note={`${item.action_level}・${item.action_date}${(JSON.parse(item.evidence_record_ids_json || "[]") as string[]).length ? "" : "・無佐證，不認列經驗值"}`} done={Boolean(item.is_active) && (JSON.parse(item.evidence_record_ids_json || "[]") as string[]).length > 0} />) : <p className="empty-copy">尚未建立綠色行動。</p>}</div></Panel></>}
+    {section === "authorizations" && <><Panel className="span-5" title="建立機構授權" note="授權可隨時撤銷；單次期間最長 366 天"><form className="farmer-evidence-upload" onSubmit={(event) => { event.preventDefault(); void mutate("/api/greenfin/authorizations", "POST", authorizationDraft, "GreenFin 機構授權已建立"); }}><label>授權機構<select required value={authorizationDraft.institutionId} onChange={(event) => setAuthorizationDraft((current) => ({ ...current, institutionId: event.target.value }))}><option value="">請選擇機構</option>{institutions.map((item) => <option key={item.id} value={item.id}>{item.display_name}</option>)}</select></label><label>授權目的<textarea required maxLength={500} value={authorizationDraft.purpose} onChange={(event) => setAuthorizationDraft((current) => ({ ...current, purpose: event.target.value }))} /></label><div className="form-grid"><label>開始日期<input type="date" value={authorizationDraft.startAt} onChange={(event) => setAuthorizationDraft((current) => ({ ...current, startAt: event.target.value }))} /></label><label>到期日期<input type="date" min={authorizationDraft.startAt} value={authorizationDraft.expireAt} onChange={(event) => setAuthorizationDraft((current) => ({ ...current, expireAt: event.target.value }))} /></label></div><fieldset><legend>資料範圍</legend>{[["EXPERIENCE", "綠色經驗值"], ["INDICATORS", "四大指標"], ["DATA_HEALTH", "Data Health"]].map(([value, label]) => <label key={value}><input type="checkbox" checked={authorizationDraft.dataScope.includes(value)} onChange={(event) => setAuthorizationDraft((current) => ({ ...current, dataScope: event.target.checked ? [...current.dataScope, value] : current.dataScope.filter((scope) => scope !== value) }))} />{label}</label>)}</fieldset><button className="button button-primary button-block" disabled={working || !authorizationDraft.institutionId || !authorizationDraft.dataScope.length}>建立限期授權</button></form></Panel><Panel className="span-7" title="授權紀錄" note="機構、資料範圍、期間與撤銷狀態均由後端檢核"><div className="evidence-list">{authorizations.length ? authorizations.map((item) => { const scopes = JSON.parse(item.data_scope_json) as string[]; const active = item.status === "ACTIVE" && !item.revoked_at && new Date(item.expire_at).valueOf() > currentTime; const future = active && new Date(item.start_at).valueOf() > currentTime; return <article className="evidence-item" key={item.id}><div><strong>{item.institution_name}</strong><small>{item.purpose}</small><small>{scopes.map((scope) => greenFinScopeLabels[scope] ?? scope).join("・")}・{item.start_at.slice(0, 10)} 至 {item.expire_at.slice(0, 10)}</small></div><div className="inline-actions"><span className={`status-pill ${active ? "" : "waiting"}`}>{future ? "尚未生效" : active ? "有效" : item.status === "REVOKED" ? "已撤銷" : "已到期"}</span>{active && <button type="button" className="text-button" onClick={() => { if (window.confirm(`確認撤銷對 ${item.institution_name} 的 GreenFin 授權？`)) void mutate(`/api/greenfin/authorizations?authorizationId=${encodeURIComponent(item.id)}`, "DELETE", {}, "GreenFin 授權已撤銷"); }}>撤銷</button>}</div></article>; }) : <p className="empty-copy">尚未建立任何機構授權。</p>}</div></Panel></>}
     {section !== "documents" && section !== "actions" && section !== "authorizations" && <Panel className="span-12" title="重新計算" note="只使用後端規則與已核驗資料；結果保留規則版本與證據追溯"><button className="button button-primary" disabled={working} onClick={() => void mutate("/api/greenfin/results", "POST", {}, "GreenFin 三類結果已重新計算")}>{working ? "計算中…" : `依 ${formatRuleVersion(summary?.ruleVersion)} 重新計算`}</button></Panel>}
   </div>;
 }
@@ -4993,7 +4972,7 @@ function InstitutionReportPage({
             return <article key={report.id}><div><span className={`status-pill ${report.status === "verified" ? "" : "waiting"}`}>{report.status === "verified" ? "已通過" : "待審核"}</span><h3>{project?.title ?? report.projectId}</h3><p>{report.note}</p><small>節水 {report.waterLiters?.toLocaleString() ?? 0} 公升・減碳 {report.carbonKg?.toLocaleString() ?? 0} kg CO₂e・受益 {report.beneficiaries ?? 0} 人／戶</small></div>{report.status !== "verified" && <button className="button button-primary" onClick={() => onVerify(report.id)}><BadgeCheck />審核通過</button>}</article>;
           })}</div>}
         </Panel>
-        <Panel className="span-8 subpage-primary" title="綠點激勵投入" note="目前登入單位各項計畫預算"><div className="institution-budget-desktop"><Chart><BarChart data={reportData}><CartesianGrid strokeDasharray="3 3" vertical={false} /><XAxis dataKey="name" axisLine={false} tickLine={false} interval={0} minTickGap={0} height={42} tickMargin={8} tick={{ fontSize: 12 }} tickFormatter={(value) => institutionBudgetLabel(String(value))} /><YAxis axisLine={false} tickLine={false} /><Tooltip /><Bar dataKey="funds" name="計畫預算" fill="#2d7250" radius={[8, 8, 0, 0]} /></BarChart></Chart></div><InstitutionMobileBudgetChart data={reportData} /></Panel>
+        <Panel className="span-8 subpage-primary" title="綠點激勵投入" note="目前登入單位各項計畫預算"><div className="institution-budget-desktop"><Suspense fallback={<div className="chart" />}><BudgetBarChart data={reportData} labelFor={institutionBudgetLabel} /></Suspense></div><InstitutionMobileBudgetChart data={reportData} /></Panel>
         <Panel className="span-4" title="ESG 成果摘要" note="供銀行、政府與企業揭露及持續追蹤"><div className="report-highlights"><div><span><Trees /></span><p><b>環境面</b><small>節能家電、低碳交通、節水與減藥行動持續累積</small></p></div><div><span><Users /></span><p><b>社會面</b><small>在地小農收入、農業資源與地方供應鏈受益</small></p></div><div><span><PackageCheck /></span><p><b>治理面</b><small>點數來源、流向、履歷與成果保留可追溯紀錄</small></p></div></div></Panel>
         <Panel className="span-12" title="可揭露成果範圍" note="平台提供績效證據；正式 ESG 評分仍依採用準則及評鑑機構認定" action={<button className="button button-primary" onClick={onDownload}><Download />下載平台範例 PDF</button>}><div className="pdf-report-preview"><span>PDF</span><div><b>平台範例：綠色消費與在地小農影響力摘要</b><small>PDF 為固定範例，不含本帳戶資料；下方表格依目前登入單位資料顯示。</small></div><em>GFES SAMPLE REPORT</em></div><div className="table-wrap"><table className="mobile-card-table report-table"><thead><tr><th>成果面向</th><th>本期成果</th><th>資料來源</th><th>更新頻率</th></tr></thead><tbody><tr><td>綠點激勵參與</td><td>{participants.toLocaleString()} 人次</td><td>本帳戶激勵計畫</td><td>即時</td></tr><tr><td>計畫綠點預算</td><td>{totalBudget.toLocaleString()} 點</td><td>本帳戶計畫紀錄</td><td>即時</td></tr><tr><td>履約涉及小農</td><td>{farmerCount} 戶</td><td>農業資源兌換紀錄</td><td>即時</td></tr><tr><td>已驗證減碳成果</td><td>{(carbonKg / 1000).toLocaleString()} 噸 CO₂e</td><td>通過審核的成果回報</td><td>每次審核</td></tr></tbody></table></div></Panel>
       </div>
@@ -5022,9 +5001,8 @@ function Panel({
   );
 }
 
-function Chart({ children }: { children: React.ReactElement }) {
-  return <div className="chart"><ResponsiveContainer width="100%" height="100%">{children}</ResponsiveContainer></div>;
-}
+const PointsAreaChart = lazy(() => import("./charts").then((module) => ({ default: module.PointsAreaChart })));
+const BudgetBarChart = lazy(() => import("./charts").then((module) => ({ default: module.BudgetBarChart })));
 
 function institutionBudgetLabel(name: string, compact = false) {
   if (name.includes("小農")) return compact ? "小農支持" : "偏鄉小農支持";

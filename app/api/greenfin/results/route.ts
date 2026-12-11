@@ -1,5 +1,5 @@
 import { AuthError, requireAuth } from "../../../../db/auth";
-import { ensurePlatformSchema, getPlatformDb } from "../../../../db/platform";
+import { getPlatformDb } from "../../../../db/platform";
 import { greenFinAuditStatement } from "../../../../worker/greenfin/audit";
 import { isGreenFinDataDomain, isGreenFinSourceLevel } from "../../../../worker/greenfin/domain";
 import { loadGreenFinRuleEngine } from "../../../../worker/greenfin/rules/engine";
@@ -31,7 +31,7 @@ export async function POST(request: Request) {
     const body = await request.json().catch(() => ({})) as { farmerId?: string; ruleVersion?: string };
     const farmerId = session.role === "farmer" ? session.profileId : String(body.farmerId ?? "");
     if (!farmerId) return Response.json({ error: "缺少小農識別碼" }, { status: 400 });
-    const db = await getPlatformDb(); await ensurePlatformSchema(db);
+    const db = await getPlatformDb();
     const engine = await loadGreenFinRuleEngine(db, body.ruleVersion);
     const inputs = await loadInputs(db, farmerId);
     const experience = calculateExperienceResults(engine, inputs.actions, inputs.records);
@@ -67,12 +67,12 @@ export async function GET(request: Request) {
     const requested = new URL(request.url).searchParams.get("farmerId") ?? "";
     const farmerId = session.role === "farmer" ? session.profileId : requested;
     if (!farmerId) return Response.json({ error: "缺少小農識別碼" }, { status: 400 });
-    const db = await getPlatformDb(); await ensurePlatformSchema(db);
+    const db = await getPlatformDb();
     const engine = await loadGreenFinRuleEngine(db);
     const [experience, indicators, health, documentStats, actionCount, unresolvedAnomalyCount] = await Promise.all([
       db.prepare("SELECT * FROM greenfin_experience_transactions WHERE farmer_id = ? AND rule_version = ? ORDER BY calculated_at DESC").bind(farmerId, engine.version).all<Record<string, unknown>>(),
-      db.prepare("SELECT * FROM greenfin_indicator_results WHERE farmer_id = ? AND rule_version = ? ORDER BY calculated_at DESC").bind(farmerId, engine.version).all<Record<string, unknown>>(),
-      db.prepare("SELECT * FROM greenfin_data_health_results WHERE farmer_id = ? AND rule_version = ? ORDER BY calculated_at DESC").bind(farmerId, engine.version).all<Record<string, unknown>>(),
+      db.prepare("SELECT * FROM (SELECT *, ROW_NUMBER() OVER (PARTITION BY indicator_type ORDER BY calculated_at DESC, rowid DESC) AS result_rank FROM greenfin_indicator_results WHERE farmer_id = ? AND rule_version = ?) WHERE result_rank = 1 ORDER BY calculated_at DESC").bind(farmerId, engine.version).all<Record<string, unknown>>(),
+      db.prepare("SELECT * FROM (SELECT *, ROW_NUMBER() OVER (PARTITION BY domain ORDER BY calculated_at DESC, rowid DESC) AS result_rank FROM greenfin_data_health_results WHERE farmer_id = ? AND rule_version = ?) WHERE result_rank = 1 ORDER BY calculated_at DESC").bind(farmerId, engine.version).all<Record<string, unknown>>(),
       db.prepare(`SELECT COUNT(*) AS document_count,
         COALESCE(SUM(CASE WHEN status IN ('SUBMITTED', 'APPROVED', 'REJECTED', 'NORMALIZED', 'VERIFIED') THEN 1 ELSE 0 END), 0) AS processed_document_count,
         COALESCE(SUM(CASE WHEN status IN ('APPROVED', 'VERIFIED') THEN 1 ELSE 0 END), 0) AS verified_document_count

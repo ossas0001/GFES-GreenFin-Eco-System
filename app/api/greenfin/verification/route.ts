@@ -1,5 +1,5 @@
 import { AuthError, requireAuth } from "../../../../db/auth";
-import { ensurePlatformSchema, getPlatformDb } from "../../../../db/platform";
+import { getPlatformDb } from "../../../../db/platform";
 import { greenFinAuditStatement } from "../../../../worker/greenfin/audit";
 import { isGreenFinDataDomain, isGreenFinSourceLevel } from "../../../../worker/greenfin/domain";
 import { detectGreenFinAnomalies } from "../../../../worker/greenfin/services/anomaly/detect";
@@ -15,7 +15,6 @@ export async function POST(request: Request) {
     const body = await request.json() as { documentId?: string };
     const documentId = String(body.documentId ?? "");
     const db = await getPlatformDb();
-    await ensurePlatformSchema(db);
     const document = session.role === "admin"
       ? await db.prepare("SELECT * FROM greenfin_documents WHERE id = ?").bind(documentId).first<Record<string, unknown>>()
       : await db.prepare("SELECT * FROM greenfin_documents WHERE id = ? AND farmer_id = ?").bind(documentId, session.profileId).first<Record<string, unknown>>();
@@ -84,7 +83,6 @@ export async function GET(request: Request) {
   try {
     const session = await requireAuth(request, ["farmer", "admin"]);
     const db = await getPlatformDb();
-    await ensurePlatformSchema(db);
     const query = `SELECT anomaly.*, record.farmer_id
       FROM greenfin_anomalies anomaly
       JOIN greenfin_standardized_records record ON record.id = anomaly.record_id`;
