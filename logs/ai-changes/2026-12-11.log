@@ -15,3 +15,5 @@ Changes
 - Tests: rendered-html test stubs the cloudflare:workers module for Node; hardening-local test ignores wrangler's metadata database.
 
 Results are recorded in logs/test-results/2026-12-11-audit.md.
+
+[Deploy] Production D1 backup exported; migration 0025 applied remotely; Worker deployed as d1032a04-899b-4109-ae2b-347b0b390d1d; production smoke tests pass (see docs/DEPLOYMENT.md).
