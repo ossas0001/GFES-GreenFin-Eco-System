@@ -57,7 +57,7 @@ try {
   checks.push("chunked oversized JSON rejected without Content-Length");
   const ip = `198.51.100.${Math.floor(Math.random() * 200) + 1}`;
   // Invalid role avoids expensive password hashing while checking the shared edge counter.
-  for (let n = 0; n < 90; n++) {
+  for (let n = 0; n < 300; n++) {
     assert.equal((await send("/api/auth", { method: "POST", headers: { "cf-connecting-ip": ip, "content-type": "application/json", "x-forwarded-for": `192.0.2.${n}` }, body: '{}' })).status, 400);
   }
   const limited = await send("/api/auth", { method: "POST", headers: { "cf-connecting-ip": ip, "content-type": "application/json", "x-forwarded-for": "203.0.113.240" }, body: '{}' });

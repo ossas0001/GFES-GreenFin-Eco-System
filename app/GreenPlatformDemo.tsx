@@ -1,17 +1,6 @@
 "use client";
 
-import { type FormEvent, useEffect, useMemo, useState } from "react";
-import {
-  Area,
-  AreaChart,
-  Bar,
-  BarChart,
-  CartesianGrid,
-  ResponsiveContainer,
-  Tooltip,
-  XAxis,
-  YAxis,
-} from "recharts";
+import { type FormEvent, lazy, Suspense, useEffect, useMemo, useState } from "react";
 import {
   ArrowDown,
   ArrowLeft,
@@ -1070,6 +1059,8 @@ function RoleExperiencePage({ role, onLogin, children }: { role: "farmer" | "ins
   const content = roleExperienceContent[role];
   const RoleIcon = content.icon;
   return <div className={`site-shell role-experience-site role-experience-${role}`}>
+    {/* The logo leaves this role portal for the consumer site, which is a separate page load. */}
+    {/* eslint-disable-next-line @next/next/no-location-assign-relative-destination */}
     <header className="topbar role-experience-topbar"><nav className="container nav"><button className="brand brand-button" onClick={() => window.location.assign("/")}><Brand /></button><button className="button button-primary" onClick={onLogin}><User />登入{loginRoles[role].label}</button></nav></header>
     <main className="role-experience-main"><section className="container role-experience-hero"><div className="role-experience-copy"><span className="eyebrow">{content.eyebrow}</span><div className="role-experience-icon"><RoleIcon /></div><h1>{content.title}</h1><p>{content.description}</p><div className="role-experience-actions"><button className="button button-primary" onClick={onLogin}>開始體驗<ArrowRight /></button><button className="button button-secondary" onClick={onLogin}><User />登入既有帳號</button></div><small>點擊後才會開啟登入／註冊畫面；瀏覽本頁不會要求登入。</small></div><div className="role-experience-preview" aria-label={`${loginRoles[role].label}功能預覽`}><header><span><RoleIcon /></span><div><small>ROLE EXPERIENCE</small><h2>{loginRoles[role].label}</h2></div></header><div className="role-experience-feature-list">{content.features.map((feature) => { const FeatureIcon = feature.icon; return <article key={feature.title}><span><FeatureIcon /></span><div><h3>{feature.title}</h3><p>{feature.note}</p></div><CheckCircle2 /></article>; })}</div><div className="role-experience-boundary"><LockKeyhole /><span><b>資料與權限依角色隔離</b><small>正式功能需登入後才會讀取你的專屬資料。</small></span></div></div></section></main>
     {children}
@@ -1418,6 +1409,8 @@ export function GreenPlatformApp({ initialPortal, initialSessionExpected = false
         setAccountLoading(false);
       }
     })();
+    // Session restore runs once per portal/retry; loginRole and refreshBackend change on every login and must not re-trigger it.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [initialPortal, initialSessionExpected, sessionRestoreAttempt]);
 
   useEffect(() => {
@@ -1935,6 +1928,8 @@ export function GreenPlatformApp({ initialPortal, initialSessionExpected = false
               return;
             }
             setGoogleRedirecting(true);
+            // A full navigation is required: the OAuth start is a server redirect, not a client route.
+            // eslint-disable-next-line @next/next/no-location-assign-relative-destination
             window.setTimeout(() => window.location.assign(`/api/auth/google?role=${encodeURIComponent(selectedRole)}`), 30);
           }}
         />
@@ -3515,16 +3510,7 @@ function ConsumerDashboard({
           ))}
         </div>
       }>
-        <Chart>
-          <AreaChart data={visiblePointHistory}>
-            <defs><linearGradient id="pointFill" x1="0" y1="0" x2="0" y2="1"><stop offset="5%" stopColor="#2d7250" stopOpacity=".32" /><stop offset="95%" stopColor="#2d7250" stopOpacity="0" /></linearGradient></defs>
-            <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#e7ebe4" />
-            <XAxis dataKey="month" axisLine={false} tickLine={false} />
-            <YAxis axisLine={false} tickLine={false} />
-            <Tooltip />
-            <Area type="monotone" dataKey="points" name="取得綠點" stroke="#2d7250" strokeWidth={3} fill="url(#pointFill)" />
-          </AreaChart>
-        </Chart>
+        <Suspense fallback={<div className="chart" />}><PointsAreaChart data={visiblePointHistory} /></Suspense>
       </Panel>
 
       <Panel className="span-12" title="你支持的小農最新消息" note="依你曾購買商品或支持改善專案的小農自動推播">
@@ -4079,7 +4065,7 @@ function InstitutionDashboard({
       </div>
       <div className="dashboard-grid">
         <Panel className="span-8" title="本帳戶綠點激勵計畫" note="只顯示目前登入單位建立的計畫與預算">
-          <div className="institution-budget-desktop"><Chart><BarChart data={chartData}><CartesianGrid strokeDasharray="3 3" vertical={false} /><XAxis dataKey="name" axisLine={false} tickLine={false} interval={0} minTickGap={0} height={42} tickMargin={8} tick={{ fontSize: 12 }} tickFormatter={(value) => institutionBudgetLabel(String(value))} /><YAxis axisLine={false} tickLine={false} /><Tooltip /><Bar dataKey="funds" name="計畫預算" fill="#2d7250" radius={[8, 8, 0, 0]} /></BarChart></Chart></div>
+          <div className="institution-budget-desktop"><Suspense fallback={<div className="chart" />}><BudgetBarChart data={chartData} labelFor={institutionBudgetLabel} /></Suspense></div>
           <InstitutionMobileBudgetChart data={chartData} />
         </Panel>
         <Panel className="span-4" title="帳戶履約概況" note="農業資源兌換與成果審核">
@@ -4986,7 +4972,7 @@ function InstitutionReportPage({
             return <article key={report.id}><div><span className={`status-pill ${report.status === "verified" ? "" : "waiting"}`}>{report.status === "verified" ? "已通過" : "待審核"}</span><h3>{project?.title ?? report.projectId}</h3><p>{report.note}</p><small>節水 {report.waterLiters?.toLocaleString() ?? 0} 公升・減碳 {report.carbonKg?.toLocaleString() ?? 0} kg CO₂e・受益 {report.beneficiaries ?? 0} 人／戶</small></div>{report.status !== "verified" && <button className="button button-primary" onClick={() => onVerify(report.id)}><BadgeCheck />審核通過</button>}</article>;
           })}</div>}
         </Panel>
-        <Panel className="span-8 subpage-primary" title="綠點激勵投入" note="目前登入單位各項計畫預算"><div className="institution-budget-desktop"><Chart><BarChart data={reportData}><CartesianGrid strokeDasharray="3 3" vertical={false} /><XAxis dataKey="name" axisLine={false} tickLine={false} interval={0} minTickGap={0} height={42} tickMargin={8} tick={{ fontSize: 12 }} tickFormatter={(value) => institutionBudgetLabel(String(value))} /><YAxis axisLine={false} tickLine={false} /><Tooltip /><Bar dataKey="funds" name="計畫預算" fill="#2d7250" radius={[8, 8, 0, 0]} /></BarChart></Chart></div><InstitutionMobileBudgetChart data={reportData} /></Panel>
+        <Panel className="span-8 subpage-primary" title="綠點激勵投入" note="目前登入單位各項計畫預算"><div className="institution-budget-desktop"><Suspense fallback={<div className="chart" />}><BudgetBarChart data={reportData} labelFor={institutionBudgetLabel} /></Suspense></div><InstitutionMobileBudgetChart data={reportData} /></Panel>
         <Panel className="span-4" title="ESG 成果摘要" note="供銀行、政府與企業揭露及持續追蹤"><div className="report-highlights"><div><span><Trees /></span><p><b>環境面</b><small>節能家電、低碳交通、節水與減藥行動持續累積</small></p></div><div><span><Users /></span><p><b>社會面</b><small>在地小農收入、農業資源與地方供應鏈受益</small></p></div><div><span><PackageCheck /></span><p><b>治理面</b><small>點數來源、流向、履歷與成果保留可追溯紀錄</small></p></div></div></Panel>
         <Panel className="span-12" title="可揭露成果範圍" note="平台提供績效證據；正式 ESG 評分仍依採用準則及評鑑機構認定" action={<button className="button button-primary" onClick={onDownload}><Download />下載平台範例 PDF</button>}><div className="pdf-report-preview"><span>PDF</span><div><b>平台範例：綠色消費與在地小農影響力摘要</b><small>PDF 為固定範例，不含本帳戶資料；下方表格依目前登入單位資料顯示。</small></div><em>GFES SAMPLE REPORT</em></div><div className="table-wrap"><table className="mobile-card-table report-table"><thead><tr><th>成果面向</th><th>本期成果</th><th>資料來源</th><th>更新頻率</th></tr></thead><tbody><tr><td>綠點激勵參與</td><td>{participants.toLocaleString()} 人次</td><td>本帳戶激勵計畫</td><td>即時</td></tr><tr><td>計畫綠點預算</td><td>{totalBudget.toLocaleString()} 點</td><td>本帳戶計畫紀錄</td><td>即時</td></tr><tr><td>履約涉及小農</td><td>{farmerCount} 戶</td><td>農業資源兌換紀錄</td><td>即時</td></tr><tr><td>已驗證減碳成果</td><td>{(carbonKg / 1000).toLocaleString()} 噸 CO₂e</td><td>通過審核的成果回報</td><td>每次審核</td></tr></tbody></table></div></Panel>
       </div>
@@ -5015,9 +5001,8 @@ function Panel({
   );
 }
 
-function Chart({ children }: { children: React.ReactElement }) {
-  return <div className="chart"><ResponsiveContainer width="100%" height="100%">{children}</ResponsiveContainer></div>;
-}
+const PointsAreaChart = lazy(() => import("./charts").then((module) => ({ default: module.PointsAreaChart })));
+const BudgetBarChart = lazy(() => import("./charts").then((module) => ({ default: module.BudgetBarChart })));
 
 function institutionBudgetLabel(name: string, compact = false) {
   if (name.includes("小農")) return compact ? "小農支持" : "偏鄉小農支持";

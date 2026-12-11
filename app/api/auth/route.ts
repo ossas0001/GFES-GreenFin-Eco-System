@@ -1,5 +1,5 @@
 import { createAuthSession, deleteAuthSession, expiredSessionCookies, getAuthSession, PlatformRole, sessionCookie } from "../../../db/auth";
-import { verifyPassword } from "../../../db/credentials";
+import { verifyPassword, verifyPasswordAgainstNothing } from "../../../db/credentials";
 import { getRawDb } from "../../../db/index";
 
 function safeAttemptKey(request: Request, identifier: string) {
@@ -41,7 +41,10 @@ export async function POST(request: Request) {
 
     const { env } = await import("cloudflare:workers");
     const testLogins = (env as unknown as { GFES_ENABLE_TEST_LOGINS?: string }).GFES_ENABLE_TEST_LOGINS === "true";
-    const valid = Boolean(account && (account.account_kind !== "test" || testLogins) && await verifyPassword(password, account.password_hash, account.password_salt));
+    const loginAllowed = Boolean(account && (account.account_kind !== "test" || testLogins));
+    const valid = loginAllowed
+      ? await verifyPassword(password, account!.password_hash, account!.password_salt)
+      : await verifyPasswordAgainstNothing(password);
     if (!valid) {
       // Increment inside SQLite so parallel failures cannot overwrite each other.
       await db.prepare(`INSERT INTO auth_login_attempts (attempt_key, failures, window_started_at, blocked_until)

@@ -57,7 +57,8 @@ const worker = {
         if (upload && !await getAuthSession(request)) return withSecurityHeaders(Response.json({ error: "請先登入平台" }, { status: 401 }), url);
         if (url.pathname === "/api/register" || url.pathname === "/api/auth" && request.method === "POST") {
           const registration = url.pathname === "/api/register";
-          const limited = await consumeRateLimit(request, registration ? "registration" : "login", registration ? 10 : 90, registration ? 3600 : 60);
+          // Login allows a whole class behind one school NAT; per-account lockout (5 failures／5 min) still stops guessing.
+          const limited = await consumeRateLimit(request, registration ? "registration" : "login", registration ? 10 : 300, registration ? 3600 : 60);
           if (limited) return withSecurityHeaders(limited, url);
         } else {
           // Every write also rebuilds the caller's snapshot (~37 D1 reads), so cap scripted write bursts per IP.

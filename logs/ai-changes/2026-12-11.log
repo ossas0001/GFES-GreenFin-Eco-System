@@ -17,3 +17,16 @@ Changes
 Results are recorded in logs/test-results/2026-12-11-audit.md.
 
 [Deploy] Production D1 backup exported; migration 0025 applied remotely; Worker deployed as d1032a04-899b-4109-ae2b-347b0b390d1d; production smoke tests pass (see docs/DEPLOYMENT.md).
+
+2026-12-11 (round 2) — Recommended optimizations and full transaction test
+
+Changes
+- Admin snapshot is bounded: orders, evidence, outcome reports, action submissions, resource redemptions keep every open item (unfinished stage／pending review) plus the latest 300; supporters, products and procurements are capped at 300; accounts keep every pending registration plus the latest 600. Account balances come from one GROUP BY instead of a correlated SUM per profile.
+- Admin dashboard totals (accounts, active accounts, points, active products, funding projects, pending reviews) now come from SQL aggregates, so they stay correct when lists are capped.
+- Consumer snapshot caps active products and projects at 300.
+- Invoice claims are de-duplicated by invoice number + date instead of the whole input, so editing the note can no longer claim the same invoice twice; admin test runs are not de-duplicated and never block a consumer's later claim.
+- Login: removed the 120,000-iteration fallback (Cloudflare rejects that count, so it could never match); unknown identifiers and password-less accounts now cost the same PBKDF2 work as a wrong password (no timing-based account discovery). Per-IP login limit raised from 90 to 300/min for classes behind one school NAT; per-account lockout (5 failures／5 min) unchanged.
+- Recharts moved to app/charts.tsx and loaded lazily: pages without a chart no longer download it (~106 KB gzip).
+- Lint: 21 warnings → 0 (img rule off with reason, generated worker types ignored, two intentional full-page navigations and one effect dependency list documented).
+
+Results are recorded in logs/test-results/2026-12-11-round2.md.

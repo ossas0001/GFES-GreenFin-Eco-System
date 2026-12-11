@@ -1120,14 +1120,23 @@ export async function applyPlatformAction(db: DbBinding, action: string, body: R
       if (!setting) throw new Error("找不到 API 測試設定");
       if (!setting.enabled) throw new Error("此 API 測試服務目前已停用");
       const input = body.input ?? {};
-      const fingerprint = await sha256(`${serviceKey}:${stableJson(input)}`);
-      const existingRun = await queryOne<{ id: string; response_json: string }>(db, "SELECT id, response_json FROM verification_runs WHERE service_key = ? AND input_fingerprint = ?", serviceKey, fingerprint);
-      if (existingRun) throw new Error("此驗證資料已處理，不會重複發放綠點");
-      const runId = `VERIFY-${crypto.randomUUID()}`;
-      const responsePayload = { ...parse<Record<string, unknown>>(setting.sample_response_json, {}), simulation: true, verifiedAt: new Date().toISOString() };
       // The simulated API always passes, so a consumer invoice only becomes a pending
       // submission; points are granted when an admin approves it. Admin test runs grant nothing.
       const pendingInvoice = actor?.role === "consumer";
+      // A consumer claim is keyed by the invoice itself (number + date), not by free-text fields such as the note,
+      // so the same invoice cannot be claimed twice by editing the note. Admin test runs grant nothing and
+      // are not de-duplicated, so they never block a consumer's later claim.
+      const claim = (input && typeof input === "object" ? input : {}) as Record<string, unknown>;
+      const invoiceKey = String(claim.invoiceNumber ?? "").replace(/[\s-]/g, "").toUpperCase();
+      const invoiceDate = String(claim.transactionDate ?? claim.date ?? "").trim().slice(0, 20);
+      const fingerprint = pendingInvoice
+        ? await sha256(invoiceKey ? `${serviceKey}:invoice:${invoiceKey}:${invoiceDate}` : `${serviceKey}:${stableJson(input)}`)
+        : null;
+      if (fingerprint && await queryOne(db, "SELECT id FROM verification_runs WHERE service_key = ? AND input_fingerprint = ?", serviceKey, fingerprint)) {
+        throw new Error("此發票已登錄過，不會重複發放綠點");
+      }
+      const runId = `VERIFY-${crypto.randomUUID()}`;
+      const responsePayload = { ...parse<Record<string, unknown>>(setting.sample_response_json, {}), simulation: true, verifiedAt: new Date().toISOString() };
       const statements = [
         db.prepare("INSERT INTO verification_runs (id, service_key, input_json, response_json, status, reward_points, input_fingerprint) VALUES (?, ?, ?, ?, ?, ?, ?)").bind(runId, serviceKey, json(input), json(responsePayload), pendingInvoice ? "pending_review" : "success", pendingInvoice ? setting.reward_points : 0, fingerprint),
       ];
@@ -1463,6 +1472,8 @@ export async function getPlatformSnapshot(db: DbBinding, viewer?: { role: "consu
       SUM(ps.points) AS total_points, COUNT(*) AS support_count, MAX(ps.created_at) AS last_supported_at
       FROM project_supports ps JOIN projects pr ON pr.id = ps.project_id LEFT JOIN profiles p ON p.id = ps.consumer_id
       ${where} GROUP BY ps.project_id, ps.consumer_id ORDER BY total_points DESC, last_supported_at DESC`;
+  // Shared lists keep every open work item plus the most recent history, so one snapshot stays bounded as data grows.
+  const ADMIN_RECENT = 300;
   type SupporterRow = { project_id: string; consumer_id: string; display_name: string | null; total_points: number; support_count: number; last_supported_at: string };
   const consumer$ = queryOne<{ id: string; display_name: string; city: string; district: string }>(db, "SELECT id, display_name, city, district FROM profiles WHERE id = ?", consumerId);
   const farmer$ = queryOne<{ id: string; display_name: string; city: string; district: string; account_kind: string }>(db, "SELECT p.id, p.display_name, p.city, p.district, ac.account_kind FROM profiles p LEFT JOIN account_controls ac ON ac.profile_id = p.id WHERE p.id = ?", farmerId);
@@ -1476,25 +1487,25 @@ export async function getPlatformSnapshot(db: DbBinding, viewer?: { role: "consu
     ? queryAll<Record<string, unknown>>(db, "SELECT p.*, f.display_name AS farmer_name FROM products p JOIN profiles f ON f.id = p.farmer_id WHERE p.farmer_id = ? ORDER BY p.created_at DESC, p.id", farmerId)
     : viewer?.role === "institution"
       ? []
-      : queryAll<Record<string, unknown>>(db, "SELECT p.*, f.display_name AS farmer_name FROM products p JOIN profiles f ON f.id = p.farmer_id WHERE p.status = 'active' ORDER BY p.created_at DESC, p.id");
+      : queryAll<Record<string, unknown>>(db, `SELECT p.*, f.display_name AS farmer_name FROM products p JOIN profiles f ON f.id = p.farmer_id WHERE p.status = 'active' ORDER BY p.created_at DESC, p.id LIMIT ${ADMIN_RECENT}`);
   const projectRows$ = viewer?.role === "farmer"
     ? queryAll<Record<string, unknown>>(db, "SELECT * FROM projects WHERE farmer_id = ? ORDER BY distance_km ASC, created_at DESC", farmerId)
     : viewer?.role === "institution"
       ? queryAll<Record<string, unknown>>(db, "SELECT * FROM projects WHERE id IN (SELECT project_id FROM outcome_reports WHERE institution_id = ?) ORDER BY distance_km ASC, created_at DESC", institutionId)
-      : queryAll<Record<string, unknown>>(db, "SELECT * FROM projects ORDER BY distance_km ASC, created_at DESC");
+      : queryAll<Record<string, unknown>>(db, `SELECT * FROM projects ORDER BY distance_km ASC, created_at DESC LIMIT ${ADMIN_RECENT}`);
   const orderRows$ = viewer?.role === "consumer"
     ? queryAll<Record<string, unknown>>(db, `${orderBase} WHERE o.consumer_id = ? ORDER BY o.created_at DESC, o.id`, consumerId)
     : viewer?.role === "farmer"
       ? queryAll<Record<string, unknown>>(db, `${orderBase} WHERE p.farmer_id = ? ORDER BY o.created_at DESC, o.id`, farmerId)
       : viewer?.role === "admin" || !viewer
-        ? queryAll<Record<string, unknown>>(db, `${orderBase} ORDER BY o.created_at DESC, o.id`)
+        ? queryAll<Record<string, unknown>>(db, `${orderBase} WHERE o.stage < 3 OR o.id IN (SELECT id FROM orders ORDER BY created_at DESC, id LIMIT ${ADMIN_RECENT}) ORDER BY o.created_at DESC, o.id`)
         : [];
   const ledgerRows$ = queryAll<Record<string, unknown>>(db, "SELECT * FROM point_ledger WHERE user_id = ? ORDER BY created_at DESC, id DESC LIMIT 80", consumerId);
   // Oldest first, so the receipt date per project is the first support.
   const supportRows$ = queryAll<{ project_id: string; created_at: string }>(db, "SELECT project_id, created_at FROM project_supports WHERE consumer_id = ? ORDER BY created_at DESC, id DESC", consumerId);
   const supporterRows$ = viewer?.role === "farmer"
     ? queryAll<SupporterRow>(db, supporterQuery("WHERE pr.farmer_id = ?"), farmerId)
-    : viewer?.role === "admin" || !viewer ? queryAll<SupporterRow>(db, supporterQuery("")) : [];
+    : viewer?.role === "admin" || !viewer ? queryAll<SupporterRow>(db, `${supporterQuery("")} LIMIT ${ADMIN_RECENT}`) : [];
   const incentiveRows$ = viewer?.role === "institution"
     ? queryAll<Record<string, unknown>>(db, "SELECT * FROM incentive_programs WHERE institution_id = ? ORDER BY created_at DESC, id", institutionId)
     : queryAll<Record<string, unknown>>(db, "SELECT * FROM incentive_programs ORDER BY created_at DESC, id");
@@ -1504,7 +1515,8 @@ export async function getPlatformSnapshot(db: DbBinding, viewer?: { role: "consu
     : viewer?.role === "institution"
       ? queryAll<Record<string, unknown>>(db, "SELECT rr.*, p.display_name AS farmer_name FROM resource_redemptions rr LEFT JOIN profiles p ON p.id = rr.farmer_id WHERE rr.institution_id = ? ORDER BY rr.created_at DESC, rr.id DESC", institutionId)
       : viewer?.role === "admin" || !viewer
-        ? queryAll<Record<string, unknown>>(db, "SELECT rr.*, p.display_name AS farmer_name FROM resource_redemptions rr LEFT JOIN profiles p ON p.id = rr.farmer_id ORDER BY rr.created_at DESC, rr.id DESC")
+        ? queryAll<Record<string, unknown>>(db, `SELECT rr.*, p.display_name AS farmer_name FROM resource_redemptions rr LEFT JOIN profiles p ON p.id = rr.farmer_id
+          WHERE rr.stage < 3 OR rr.id IN (SELECT id FROM resource_redemptions ORDER BY created_at DESC, id DESC LIMIT ${ADMIN_RECENT}) ORDER BY rr.created_at DESC, rr.id DESC`)
         : [];
   const changeRequestRows$ = queryAll<Record<string, unknown>>(db, `SELECT cr.*, p.farmer_id AS order_owner_id, rr.farmer_id AS resource_owner_id, rr.institution_id AS resource_institution_id
     FROM change_requests cr
@@ -1553,14 +1565,14 @@ export async function getPlatformSnapshot(db: DbBinding, viewer?: { role: "consu
   const evidenceRows$ = viewer?.role === "farmer"
     ? queryAll<Record<string, unknown>>(db, "SELECT * FROM evidence WHERE farmer_id = ? ORDER BY submitted_at DESC, id DESC", farmerId)
     : viewer?.role === "admin" || !viewer
-      ? queryAll<Record<string, unknown>>(db, "SELECT * FROM evidence ORDER BY submitted_at DESC, id DESC")
+      ? queryAll<Record<string, unknown>>(db, `SELECT * FROM evidence WHERE status = 'submitted' OR id IN (SELECT id FROM evidence ORDER BY submitted_at DESC, id DESC LIMIT ${ADMIN_RECENT}) ORDER BY submitted_at DESC, id DESC`)
       : [];
   const outcomeRows$ = viewer?.role === "farmer"
     ? queryAll<Record<string, unknown>>(db, "SELECT * FROM outcome_reports WHERE farmer_id = ? ORDER BY submitted_at DESC, id DESC", farmerId)
     : viewer?.role === "institution"
       ? queryAll<Record<string, unknown>>(db, "SELECT * FROM outcome_reports WHERE institution_id = ? ORDER BY submitted_at DESC, id DESC", institutionId)
       : viewer?.role === "admin" || !viewer
-        ? queryAll<Record<string, unknown>>(db, "SELECT * FROM outcome_reports ORDER BY submitted_at DESC, id DESC")
+        ? queryAll<Record<string, unknown>>(db, `SELECT * FROM outcome_reports WHERE status = 'submitted' OR id IN (SELECT id FROM outcome_reports ORDER BY submitted_at DESC, id DESC LIMIT ${ADMIN_RECENT}) ORDER BY submitted_at DESC, id DESC`)
         : [];
   const procurementRows$ = viewer?.role === "institution"
     ? queryAll<Record<string, unknown>>(db, "SELECT * FROM procurement_requests WHERE institution_id = ? ORDER BY created_at DESC, id DESC", institutionId)
@@ -1576,16 +1588,31 @@ export async function getPlatformSnapshot(db: DbBinding, viewer?: { role: "consu
     COALESCE(ac.username, '') AS username,
     COALESCE(ac.account_kind, 'test') AS account_kind,
     COALESCE(ac.status, 'active') AS account_status,
-    COALESCE((SELECT SUM(pl.delta_points) FROM point_ledger pl WHERE pl.user_id = p.id), 0) AS point_balance
+    COALESCE(pb.balance, 0) AS point_balance
     FROM profiles p LEFT JOIN account_controls ac ON ac.profile_id = p.id
+    LEFT JOIN (SELECT user_id, SUM(delta_points) AS balance FROM point_ledger GROUP BY user_id) pb ON pb.user_id = p.id
+    WHERE COALESCE(ac.status, 'active') = 'pending' OR p.id IN (SELECT id FROM profiles ORDER BY created_at DESC LIMIT ${ADMIN_RECENT * 2})
     ORDER BY CASE p.role WHEN 'consumer' THEN 1 WHEN 'farmer' THEN 2 ELSE 3 END, p.created_at`)
     : [];
   const adminProductRows$ = viewer?.role === "admin" || !viewer
-    ? queryAll<Record<string, unknown>>(db, "SELECT p.id, p.title, p.points, p.stock, p.status, p.farmer_id, f.display_name AS farmer_name FROM products p JOIN profiles f ON f.id = p.farmer_id ORDER BY p.created_at DESC, p.id")
+    ? queryAll<Record<string, unknown>>(db, `SELECT p.id, p.title, p.points, p.stock, p.status, p.farmer_id, f.display_name AS farmer_name FROM products p JOIN profiles f ON f.id = p.farmer_id ORDER BY p.created_at DESC, p.id LIMIT ${ADMIN_RECENT}`)
     : [];
   const adminProcurementRows$ = viewer?.role === "admin" || !viewer
-    ? queryAll<Record<string, unknown>>(db, "SELECT pr.*, p.display_name AS institution_name FROM procurement_requests pr JOIN profiles p ON p.id = pr.institution_id ORDER BY pr.created_at DESC, pr.id DESC")
+    ? queryAll<Record<string, unknown>>(db, `SELECT pr.*, p.display_name AS institution_name FROM procurement_requests pr JOIN profiles p ON p.id = pr.institution_id ORDER BY pr.created_at DESC, pr.id DESC LIMIT ${ADMIN_RECENT}`)
     : [];
+  // Dashboard totals come from aggregates, not from the bounded lists above.
+  const adminSummary$ = viewer?.role === "admin" || !viewer
+    ? queryOne<Record<string, number>>(db, `SELECT
+        (SELECT COUNT(*) FROM profiles) AS total_accounts,
+        (SELECT COUNT(*) FROM profiles p LEFT JOIN account_controls ac ON ac.profile_id = p.id WHERE COALESCE(ac.status, 'active') = 'active') AS active_accounts,
+        (SELECT COALESCE(SUM(delta_points), 0) FROM point_ledger WHERE user_id IN (SELECT id FROM profiles)) AS total_points,
+        (SELECT COUNT(*) FROM products WHERE status = 'active') AS active_products,
+        (SELECT COUNT(*) FROM projects WHERE status = 'funding') AS funding_projects,
+        (SELECT COUNT(*) FROM account_controls WHERE account_kind = 'real' AND status = 'pending')
+          + (SELECT COUNT(*) FROM evidence WHERE status = 'submitted')
+          + (SELECT COUNT(*) FROM outcome_reports WHERE status = 'submitted')
+          + (SELECT COUNT(*) FROM action_submissions WHERE status = 'pending') AS pending_reviews`)
+    : null;
   const parameterRows$ = viewer?.role === "admin" || !viewer
     ? queryAll<Record<string, unknown>>(db, "SELECT * FROM system_parameters ORDER BY parameter_key")
     : [];
@@ -1598,14 +1625,14 @@ export async function getPlatformSnapshot(db: DbBinding, viewer?: { role: "consu
   const actionSubmissionRows$ = viewer?.role === "consumer"
     ? queryAll<Record<string, unknown>>(db, "SELECT * FROM action_submissions WHERE consumer_id = ? ORDER BY submitted_at DESC, id DESC", consumerId)
     : viewer?.role === "admin" || !viewer
-      ? queryAll<Record<string, unknown>>(db, "SELECT * FROM action_submissions ORDER BY submitted_at DESC, id DESC")
+      ? queryAll<Record<string, unknown>>(db, `SELECT * FROM action_submissions WHERE status = 'pending' OR id IN (SELECT id FROM action_submissions ORDER BY submitted_at DESC, id DESC LIMIT ${ADMIN_RECENT}) ORDER BY submitted_at DESC, id DESC`)
       : [];
 
 
   // Every query above is independent, so they run concurrently instead of ~45 sequential round trips to D1.
   const consumerBalance$ = balance(db, consumerId);
   const farmerBalance$ = balance(db, farmerId);
-  const [consumer, farmer, institution, consumerSettingsRow, productsRows, projectRows, orderRows, ledgerRows, supportRows, supporterRows, incentiveRows, resourceRows, resourceRedemptionRows, changeRequestRows, actionRows, merchantRows, registrationRows, farmerRows, greenFinExperienceRows, greenFinProgressStats, farmerStoryRow, farmerNewsRows, consumerNewsRows, evidenceRows, outcomeRows, procurementRows, integrationRows, verificationRows, adminAccountRows, adminProductRows, adminProcurementRows, parameterRows, auditRows, dataTemplateRows, actionSubmissionRows, consumerBalance, farmerBalance] = await Promise.all([consumer$, farmer$, institution$, consumerSettingsRow$, productsRows$, projectRows$, orderRows$, ledgerRows$, supportRows$, supporterRows$, incentiveRows$, resourceRows$, resourceRedemptionRows$, changeRequestRows$, actionRows$, merchantRows$, registrationRows$, farmerRows$, greenFinExperienceRows$, greenFinProgressStats$, farmerStoryRow$, farmerNewsRows$, consumerNewsRows$, evidenceRows$, outcomeRows$, procurementRows$, integrationRows$, verificationRows$, adminAccountRows$, adminProductRows$, adminProcurementRows$, parameterRows$, auditRows$, dataTemplateRows$, actionSubmissionRows$, consumerBalance$, farmerBalance$]);
+  const [consumer, farmer, institution, consumerSettingsRow, productsRows, projectRows, orderRows, ledgerRows, supportRows, supporterRows, incentiveRows, resourceRows, resourceRedemptionRows, changeRequestRows, actionRows, merchantRows, registrationRows, farmerRows, greenFinExperienceRows, greenFinProgressStats, farmerStoryRow, farmerNewsRows, consumerNewsRows, evidenceRows, outcomeRows, procurementRows, integrationRows, verificationRows, adminAccountRows, adminProductRows, adminProcurementRows, parameterRows, auditRows, dataTemplateRows, actionSubmissionRows, adminSummary, consumerBalance, farmerBalance] = await Promise.all([consumer$, farmer$, institution$, consumerSettingsRow$, productsRows$, projectRows$, orderRows$, ledgerRows$, supportRows$, supporterRows$, incentiveRows$, resourceRows$, resourceRedemptionRows$, changeRequestRows$, actionRows$, merchantRows$, registrationRows$, farmerRows$, greenFinExperienceRows$, greenFinProgressStats$, farmerStoryRow$, farmerNewsRows$, consumerNewsRows$, evidenceRows$, outcomeRows$, procurementRows$, integrationRows$, verificationRows$, adminAccountRows$, adminProductRows$, adminProcurementRows$, parameterRows$, auditRows$, dataTemplateRows$, actionSubmissionRows$, adminSummary$, consumerBalance$, farmerBalance$]);
   const greenFinExperienceByFarmer = new Map(greenFinExperienceRows.map((row) => [row.farmer_id, Number(row.experience_total)]));
   const greenFinForFarmer = (id: unknown) => {
     const experienceTotal = greenFinExperienceByFarmer.get(String(id)) ?? 0;
@@ -1763,12 +1790,12 @@ export async function getPlatformSnapshot(db: DbBinding, viewer?: { role: "consu
     actionSubmissions: actionSubmissionRows.filter((row) => row.consumer_id === consumerId).map((row) => ({ id: row.id, consumerId: row.consumer_id, actionType: row.action_type, title: row.title, note: row.note, rewardPoints: Number(row.reward_points), fileName: row.file_name, contentType: row.content_type, fileSize: Number(row.file_size), status: row.status, reviewNote: row.review_note, proofViewedAt: row.proof_viewed_at, submittedAt: row.submitted_at, reviewedAt: row.reviewed_at })),
     admin: {
       summary: {
-        totalAccounts: adminAccountRows.length,
-        activeAccounts: adminAccountRows.filter((row) => row.account_status === "active").length,
-        totalPoints: adminAccountRows.reduce((sum, row) => sum + Number(row.point_balance), 0),
-        activeProducts: adminProductRows.filter((row) => row.status === "active").length,
-        fundingProjects: projectRows.filter((row) => row.status === "funding").length,
-        pendingReviews: adminAccountRows.filter((row) => row.account_kind === "real" && row.account_status === "pending").length + evidenceRows.filter((row) => row.status === "submitted").length + outcomeRows.filter((row) => row.status === "submitted").length + actionSubmissionRows.filter((row) => row.status === "pending").length,
+        totalAccounts: Number(adminSummary?.total_accounts ?? 0),
+        activeAccounts: Number(adminSummary?.active_accounts ?? 0),
+        totalPoints: Number(adminSummary?.total_points ?? 0),
+        activeProducts: Number(adminSummary?.active_products ?? 0),
+        fundingProjects: Number(adminSummary?.funding_projects ?? 0),
+        pendingReviews: Number(adminSummary?.pending_reviews ?? 0),
       },
       accounts: adminAccountRows.map((row) => ({ id: row.id, role: row.role, displayName: row.display_name, email: row.email, username: row.username, accountKind: row.account_kind === "real" ? "real" : "test", status: row.account_status, city: row.city, district: row.district, points: Number(row.point_balance), createdAt: row.created_at })),
       products: adminProductRows.map((row) => ({ id: row.id, title: row.title, farmerId: row.farmer_id, farmerName: row.farmer_name, points: Number(row.points), stock: Number(row.stock), status: row.status })),
