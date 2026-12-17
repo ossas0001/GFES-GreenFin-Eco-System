@@ -1,6 +1,3 @@
-import { drizzle } from "drizzle-orm/d1";
-import * as schema from "./schema";
-
 export async function getRawDb() {
   const { env } = await import("cloudflare:workers");
   if (!env.DB) {
@@ -9,8 +6,4 @@ export async function getRawDb() {
     );
   }
   return env.DB;
-}
-
-export async function getDb() {
-  return drizzle(await getRawDb(), { schema });
 }

@@ -31,7 +31,9 @@ function parseCookie(request: Request, name: string) {
   const cookies = request.headers.get("cookie") ?? "";
   for (const item of cookies.split(";")) {
     const [key, ...value] = item.trim().split("=");
-    if (key === name) return decodeURIComponent(value.join("="));
+    if (key === name) {
+      try { return decodeURIComponent(value.join("=")); } catch { return ""; }
+    }
   }
   return "";
 }
@@ -53,7 +55,7 @@ export async function createAuthSession(profileId: string, role: PlatformRole) {
   const csrfToken = randomToken();
   const expiresAt = new Date(Date.now() + SESSION_SECONDS * 1000).toISOString();
   await db.batch([
-    db.prepare("DELETE FROM auth_sessions WHERE expires_at <= CURRENT_TIMESTAMP"),
+    db.prepare("DELETE FROM auth_sessions WHERE expires_at <= ?").bind(new Date().toISOString()),
     db.prepare("INSERT INTO auth_sessions (token, csrf_token, profile_id, role, expires_at) VALUES (?, ?, ?, ?, ?)")
       .bind(tokenHash, csrfToken, profileId, role, expiresAt),
   ]);
@@ -78,16 +80,18 @@ export async function getAuthSession(request: Request, allowedRoles?: PlatformRo
   const candidates = [...candidateRoles.map((role) => parseCookie(request, sessionCookieName(role))), parseCookie(request, LEGACY_SESSION_COOKIE)];
   if (!candidates.some(Boolean)) return null;
   const db = await getRawDb();
+  const { env } = await import("cloudflare:workers");
+  const testLogins = (env as unknown as { GFES_ENABLE_TEST_LOGINS?: string }).GFES_ENABLE_TEST_LOGINS === "true";
   for (const token of [...new Set(candidates.filter(Boolean))]) {
     const tokenHash = await hashToken(token);
-    const row = await db.prepare(`SELECT s.token, s.csrf_token, s.profile_id, s.role, s.expires_at
+    const row = await db.prepare(`SELECT s.token, s.csrf_token, s.profile_id, s.role, s.expires_at, ac.account_kind
         FROM auth_sessions s
         LEFT JOIN account_controls ac ON ac.profile_id = s.profile_id
-        WHERE s.token = ? AND s.expires_at > CURRENT_TIMESTAMP
-          AND (s.role = 'admin' OR COALESCE(ac.status, 'missing') = 'active')`)
-      .bind(tokenHash)
-      .first<{ token: string; csrf_token: string; profile_id: string; role: PlatformRole; expires_at: string }>();
-    if (!row || !platformRoles.includes(row.role)) continue;
+        WHERE s.token = ? AND s.expires_at > ?
+          AND COALESCE(ac.status, 'missing') = 'active'`)
+      .bind(tokenHash, new Date().toISOString())
+      .first<{ token: string; csrf_token: string; profile_id: string; role: PlatformRole; expires_at: string; account_kind: string }>();
+    if (!row || !platformRoles.includes(row.role) || row.account_kind === "test" && !testLogins) continue;
     if (roleHint && row.role !== roleHint) continue;
     if (allowedRoles && !allowedRoles.includes(row.role)) continue;
     return { token: row.token, csrfToken: row.csrf_token, profileId: row.profile_id, role: row.role, expiresAt: row.expires_at };

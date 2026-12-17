@@ -61,6 +61,7 @@ async function getUploadsBucket() {
 
 export async function POST(request: Request) {
   try {
+    await requireAuth(request, ["farmer", "consumer"], true);
     const form = await request.formData();
     const submissionType = String(form.get("submissionType") ?? "consumer_action");
     if (!new Set(["consumer_action", "farmer_evidence", "farmer_media"]).has(submissionType)) {

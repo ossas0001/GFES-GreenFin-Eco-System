@@ -1,0 +1,36 @@
+2026-12-11 — Load, security and layout audit with hardening fixes
+
+Scope: tablet／desktop layout, click-through of every page, local attack probes, load test and code review of overload hotspots.
+
+Changes
+- Snapshot API: the 35 independent D1 reads (plus two balances) in getPlatformSnapshot now run concurrently instead of one after another; every login, page refresh and write returns this snapshot.
+- Per-request schema work: production no longer runs CREATE TABLE／seed checks on every request (GFES_ENABLE_DEMO_SEED gate); duplicate ensurePlatformSchema calls removed from the GreenFin routes. Schema comes from drizzle migrations; 0025 adds the rate-limit table and missing indexes (evidence, projects and outcome_reports by farmer, and others).
+- Abuse limits: per-IP limits on login (90/min), registration (10/h) and every other API write (240/min); request bodies are counted while streaming (128 KB JSON, 11 MB uploads); anonymous uploads refused before the body is read.
+- Security headers: full Content-Security-Policy (default-src 'self', object-src 'none', base-uri, form-action, frame-ancestors), private API responses never cached.
+- Auth: failed-login counter increments atomically; malformed cookies return 401 instead of 500; expired sessions compared in one timestamp format; suspended admins lose their session; test accounts gated by GFES_ENABLE_TEST_LOGINS (kept "true" in wrangler.jsonc while the site is a trial).
+- GreenFin: self-uploaded documents can only claim source level V1; action dates must be real calendar dates; evidence lists capped at 20; field corrections capped at 50; fixture loader limited to test accounts; results and bank cases return only the latest indicator／Data Health row per type.
+- Data scope: institutions only see their own incentive programmes; change requests filtered to the viewer; integration settings only sent to admins; public page reads experience only for farmers it shows.
+- UI: the sidebar logo no longer logs the user out — it returns to the role's overview (admin: operations dashboard).
+- Removed dead code: unused ChatGPT header-auth helper (app/chatgpt-auth.ts), template examples/d1 notes app, unused drizzle getDb helper, the redeem_merchant action entry whose handler no longer exists.
+- Tests: rendered-html test stubs the cloudflare:workers module for Node; hardening-local test ignores wrangler's metadata database.
+
+Results are recorded in logs/test-results/2026-12-11-audit.md.
+
+[Deploy] Production D1 backup exported; migration 0025 applied remotely; Worker deployed as d1032a04-899b-4109-ae2b-347b0b390d1d; production smoke tests pass (see docs/DEPLOYMENT.md).
+
+2026-12-11 (round 2) — Recommended optimizations and full transaction test
+
+Changes
+- Admin snapshot is bounded: orders, evidence, outcome reports, action submissions, resource redemptions keep every open item (unfinished stage／pending review) plus the latest 300; supporters, products and procurements are capped at 300; accounts keep every pending registration plus the latest 600. Account balances come from one GROUP BY instead of a correlated SUM per profile.
+- Admin dashboard totals (accounts, active accounts, points, active products, funding projects, pending reviews) now come from SQL aggregates, so they stay correct when lists are capped.
+- Consumer snapshot caps active products and projects at 300.
+- Invoice claims are de-duplicated by invoice number + date instead of the whole input, so editing the note can no longer claim the same invoice twice; admin test runs are not de-duplicated and never block a consumer's later claim.
+- Login: removed the 120,000-iteration fallback (Cloudflare rejects that count, so it could never match); unknown identifiers and password-less accounts now cost the same PBKDF2 work as a wrong password (no timing-based account discovery). Per-IP login limit raised from 90 to 300/min for classes behind one school NAT; per-account lockout (5 failures／5 min) unchanged.
+- Recharts moved to app/charts.tsx and loaded lazily: pages without a chart no longer download it (~106 KB gzip).
+- Lint: 21 warnings → 0 (img rule off with reason, generated worker types ignored, two intentional full-page navigations and one effect dependency list documented).
+
+Results are recorded in logs/test-results/2026-12-11-round2.md.
+
+[Deploy round 2] Commit 39ff595 pushed; production D1 exported (bookmark 000000a2-00000000-0000513e-cdc49d9be02e7458d762a02844fad187), no migrations pending; Worker deployed as 2b7af6dc-60b7-4675-a740-526f41437c59 (previous d1032a04 was active and latest); production smoke tests pass (see docs/DEPLOYMENT.md). Production transactions were not run by the agent: it cannot enter passwords on the production host.
+
+[Data] Production local events moved to 2027-03-20 (大安綠色市集志工行動) and 2027-04-10 (雲嘉南友善農田參訪) after backup (bookmark 000000a3-00000000-0000513e-d5b86bcfcb00be758c1fefbb3df8e4d1); demo seed dates updated to match. Rerun of tests/transactions-e2e-local.mjs on the local production copy with the new dates: 56/56 pass, including event registration.

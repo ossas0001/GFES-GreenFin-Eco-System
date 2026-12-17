@@ -630,3 +630,9 @@ export const oauthStates = sqliteTable("oauth_states", {
   index("idx_oauth_states_expiry_schema").on(table.expiresAt),
   index("idx_oauth_states_attempt_created_schema").on(table.attemptKey, table.createdAt),
 ]);
+
+export const requestRateLimits = sqliteTable("request_rate_limits", {
+  rateKey: text("rate_key").primaryKey(),
+  hits: integer("hits").notNull().default(1),
+  resetAt: integer("reset_at").notNull(),
+}, (table) => [index("idx_request_rate_limits_reset").on(table.resetAt)]);

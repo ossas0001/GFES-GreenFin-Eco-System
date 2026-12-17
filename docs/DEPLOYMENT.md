@@ -89,3 +89,23 @@ No further GitHub or Cloudflare credential is needed for the deployed Demo. Do n
 - Fix: uploaded the clean mobile-navigation build without deploying (`7d2567b1`), the owner added the secret with `wrangler versions secret put` (`967d5a8c`), then deployed it with `wrangler versions deploy 967d5a8c@100%`.
 - Current Worker: `967d5a8c-1b13-4028-8f41-1d4f50df5031`. APIs respond normally, new stylesheet served, owner confirmed Google login succeeds.
 - Rule going forward: after any rollback, do not `wrangler deploy` directly if secrets changed; upload the version, add secrets with `wrangler versions secret put`, then deploy that version.
+
+## 2026-12-11 hardening release
+
+- Apply `drizzle/0025_security_performance.sql` to the remote D1 **before** deploying the Worker: login, registration and all API writes now record per-IP counters in `request_rate_limits`, and the migration also adds the missing indexes.
+  `npx wrangler d1 migrations apply gfes-greenfin-eco-system-db --remote`
+- Runtime schema creation and demo seeding are skipped unless `GFES_ENABLE_DEMO_SEED=true`. Production leaves it unset, so requests no longer run CREATE TABLE／seed checks; schema changes must ship as drizzle migrations.
+- `GFES_ENABLE_TEST_LOGINS` is `"true"` in `wrangler.jsonc` because the public site is still a trial using the `*001` test accounts. Set it to `"false"` before a real launch; test accounts (`account_kind = 'test'`) then cannot sign in and existing test sessions stop working.
+- Local run for the hardening tests: `npm run build`, then `npx wrangler dev --config dist/server/wrangler.json --local --port 4310 --persist-to .wrangler/state --var GFES_ENABLE_TEST_LOGINS:true --var GFES_ENABLE_DEMO_SEED:true` on a fresh state directory (first run seeds), then `npm run test:hardening:local`.
+- Deployed 2026-12-11: production D1 exported and time-travel bookmark recorded (`000000a0-00000000-0000513e-444349462326573a7f6f6e949c84eccc`), migration 0025 applied, then the Worker was deployed from a clean `dist` with the dev server stopped. Previous Worker `b701c777-229f-48f5-b391-8beacf4ba40d` was both the active and the latest uploaded version, so secrets carried over.
+- Current Worker: `d1032a04-899b-4109-ae2b-347b0b390d1d`. Pages proxy unchanged. Smoke test: `/`, `/api/public`, `/farmer`, `/institution`, `/admin` return 200; anonymous `/api/platform` and uploads return 401; CSP, HSTS and `Cache-Control` headers present; `request_rate_limits` records requests.
+
+## 2026-12-11 round-2 optimization release
+
+- Commit `39ff595`: bounded admin snapshot with SQL-aggregate dashboard totals, invoice de-duplication by number + date, even login timing, per-IP login limit 300/min, lazily loaded charts. No migration.
+- Deployed 2026-12-11: production D1 exported again and time-travel bookmark recorded (`000000a2-00000000-0000513e-cdc49d9be02e7458d762a02844fad187`); no pending migrations. Worker built from a clean `dist` with local dev servers stopped. Previous Worker `d1032a04-899b-4109-ae2b-347b0b390d1d` was both active and latest uploaded, so secrets (`GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`) carried over.
+- Current Worker: `2b7af6dc-60b7-4675-a740-526f41437c59`. Smoke test: `/`, `/farmer`, `/institution`, `/admin`, `/api/public` return 200; anonymous `/api/platform` 401; unknown-account login 401; CSP, HSTS, nosniff present; the chart chunk is served (200) but not referenced by the home page; home page console shows only the expected signed-out `/api/auth` 401.
+
+## 2026-12-11 production data change: local event dates
+
+- Both local events had ended, so consumers had nothing to join. Production `local_actions` was backed up (table export plus time-travel bookmark `000000a3-00000000-0000513e-d5b86bcfcb00be758c1fefbb3df8e4d1`) and the dates were moved: `local-market-day` to 2027-03-20 09:00–12:00 and `farmer-visit` to 2027-04-10 08:30–16:30 (both +08:00, Saturdays). No registrations existed. The demo seed in `db/platform.ts` uses the same dates; production does not run the seed, so no redeploy was needed.

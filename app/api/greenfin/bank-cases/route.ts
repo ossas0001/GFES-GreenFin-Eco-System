@@ -1,5 +1,5 @@
 import { AuthError, requireAuth } from "../../../../db/auth";
-import { ensurePlatformSchema, getPlatformDb } from "../../../../db/platform";
+import { getPlatformDb } from "../../../../db/platform";
 import { requireActiveGreenFinAuthorization } from "../../../../worker/greenfin/authorization";
 import { greenFinAuditStatement } from "../../../../worker/greenfin/audit";
 
@@ -15,7 +15,7 @@ function requestIp(request: Request) {
 export async function GET(request: Request) {
   try {
     const session = await requireAuth(request, ["institution"]);
-    const db = await getPlatformDb(); await ensurePlatformSchema(db);
+    const db = await getPlatformDb();
     const authorizationId = new URL(request.url).searchParams.get("authorizationId");
     if (!authorizationId) {
       const result = await db.prepare(`SELECT a.id AS authorization_id, a.farmer_id, p.display_name AS farmer_name,
@@ -32,8 +32,8 @@ export async function GET(request: Request) {
     const [farmer, experience, indicators, dataHealth, bankCase] = await Promise.all([
       db.prepare("SELECT id, display_name, city, district FROM profiles WHERE id = ? AND role = 'farmer'").bind(authorization.farmer_id).first(),
       scopes.includes("EXPERIENCE") ? db.prepare("SELECT * FROM greenfin_experience_transactions WHERE farmer_id = ? ORDER BY calculated_at DESC").bind(authorization.farmer_id).all() : Promise.resolve({ results: [] }),
-      scopes.includes("INDICATORS") ? db.prepare("SELECT * FROM greenfin_indicator_results WHERE farmer_id = ? ORDER BY calculated_at DESC").bind(authorization.farmer_id).all() : Promise.resolve({ results: [] }),
-      scopes.includes("DATA_HEALTH") ? db.prepare("SELECT * FROM greenfin_data_health_results WHERE farmer_id = ? ORDER BY calculated_at DESC").bind(authorization.farmer_id).all() : Promise.resolve({ results: [] }),
+      scopes.includes("INDICATORS") ? db.prepare("SELECT * FROM (SELECT *, ROW_NUMBER() OVER (PARTITION BY rule_version, indicator_type ORDER BY calculated_at DESC, rowid DESC) AS result_rank FROM greenfin_indicator_results WHERE farmer_id = ?) WHERE result_rank = 1 ORDER BY calculated_at DESC").bind(authorization.farmer_id).all() : Promise.resolve({ results: [] }),
+      scopes.includes("DATA_HEALTH") ? db.prepare("SELECT * FROM (SELECT *, ROW_NUMBER() OVER (PARTITION BY rule_version, domain ORDER BY calculated_at DESC, rowid DESC) AS result_rank FROM greenfin_data_health_results WHERE farmer_id = ?) WHERE result_rank = 1 ORDER BY calculated_at DESC").bind(authorization.farmer_id).all() : Promise.resolve({ results: [] }),
       db.prepare("SELECT * FROM greenfin_bank_cases WHERE authorization_id = ? AND institution_id = ?").bind(authorizationId, session.profileId).first(),
     ]);
     await greenFinAuditStatement(db, "BANK_DATA_ACCESSED", session.profileId, "greenfin_authorization", authorizationId, { farmerId: authorization.farmer_id, scopes }, requestIp(request)).run();
@@ -48,7 +48,7 @@ export async function POST(request: Request) {
     const authorizationId = String(body.authorizationId ?? "");
     const caseNumber = String(body.caseNumber ?? "").trim().slice(0, 100);
     const notes = String(body.notes ?? "").trim().slice(0, 1000);
-    const db = await getPlatformDb(); await ensurePlatformSchema(db);
+    const db = await getPlatformDb();
     const { authorization } = await requireActiveGreenFinAuthorization(db, authorizationId, session.profileId);
     const existing = await db.prepare("SELECT id FROM greenfin_bank_cases WHERE authorization_id = ? AND institution_id = ?").bind(authorizationId, session.profileId).first<{ id: string }>();
     if (existing) return Response.json({ ok: true, caseId: existing.id, status: "open" });

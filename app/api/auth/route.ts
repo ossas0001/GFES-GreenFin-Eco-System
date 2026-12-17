@@ -1,9 +1,9 @@
 import { createAuthSession, deleteAuthSession, expiredSessionCookies, getAuthSession, PlatformRole, sessionCookie } from "../../../db/auth";
-import { verifyPassword } from "../../../db/credentials";
+import { verifyPassword, verifyPasswordAgainstNothing } from "../../../db/credentials";
 import { getRawDb } from "../../../db/index";
 
 function safeAttemptKey(request: Request, identifier: string) {
-  const forwarded = request.headers.get("cf-connecting-ip") ?? request.headers.get("x-forwarded-for")?.split(",")[0] ?? "local";
+  const forwarded = request.headers.get("cf-connecting-ip") ?? "local";
   return `${forwarded.trim().slice(0, 64)}:${identifier.slice(0, 120)}`;
 }
 
@@ -19,7 +19,7 @@ export async function POST(request: Request) {
     const role = String(body.role ?? "") as PlatformRole;
     const identifier = String(body.email ?? body.identifier ?? "").trim().toLowerCase();
     const password = String(body.password ?? "");
-    if (!["consumer", "farmer", "institution", "admin"].includes(role) || !identifier || password.length > 128) {
+    if (!["consumer", "farmer", "institution", "admin"].includes(role) || !identifier || identifier.length > 160 || !password || password.length > 128) {
       return Response.json({ error: "請輸入有效的登入角色、帳號與密碼。" }, { status: 400 });
     }
 
@@ -31,20 +31,29 @@ export async function POST(request: Request) {
     }
 
     const account = role === "admin"
-      ? await db.prepare(`SELECT profile_id, email, status, password_hash, password_salt
+      ? await db.prepare(`SELECT profile_id, email, status, password_hash, password_salt, account_kind
           FROM account_controls WHERE profile_id = 'platform-admin' AND (lower(email) = ? OR lower(username) = ?)`)
-        .bind(identifier, identifier).first<{ profile_id: string; email: string; status: string; password_hash: string | null; password_salt: string | null }>()
-      : await db.prepare(`SELECT ac.profile_id, ac.email, ac.status, ac.password_hash, ac.password_salt
+        .bind(identifier, identifier).first<{ profile_id: string; email: string; status: string; account_kind: string; password_hash: string | null; password_salt: string | null }>()
+      : await db.prepare(`SELECT ac.profile_id, ac.email, ac.status, ac.password_hash, ac.password_salt, ac.account_kind
           FROM account_controls ac JOIN profiles p ON p.id = ac.profile_id
           WHERE (lower(ac.email) = ? OR lower(ac.username) = ?) AND p.role = ?`)
-        .bind(identifier, identifier, role).first<{ profile_id: string; email: string; status: string; password_hash: string | null; password_salt: string | null }>();
+        .bind(identifier, identifier, role).first<{ profile_id: string; email: string; status: string; account_kind: string; password_hash: string | null; password_salt: string | null }>();
 
-    const valid = Boolean(account && await verifyPassword(password, account.password_hash, account.password_salt));
+    const { env } = await import("cloudflare:workers");
+    const testLogins = (env as unknown as { GFES_ENABLE_TEST_LOGINS?: string }).GFES_ENABLE_TEST_LOGINS === "true";
+    const loginAllowed = Boolean(account && (account.account_kind !== "test" || testLogins));
+    const valid = loginAllowed
+      ? await verifyPassword(password, account!.password_hash, account!.password_salt)
+      : await verifyPasswordAgainstNothing(password);
     if (!valid) {
-      const failures = (attempt?.failures ?? 0) + 1;
-      const blockedUntil = failures >= 5 ? new Date(Date.now() + 5 * 60 * 1000).toISOString() : null;
-      await db.prepare("INSERT INTO auth_login_attempts (attempt_key, failures, window_started_at, blocked_until) VALUES (?, ?, CURRENT_TIMESTAMP, ?) ON CONFLICT(attempt_key) DO UPDATE SET failures = ?, blocked_until = ?")
-        .bind(attemptKey, failures, blockedUntil, failures, blockedUntil).run();
+      // Increment inside SQLite so parallel failures cannot overwrite each other.
+      await db.prepare(`INSERT INTO auth_login_attempts (attempt_key, failures, window_started_at, blocked_until)
+        VALUES (?, 1, CURRENT_TIMESTAMP, NULL) ON CONFLICT(attempt_key) DO UPDATE SET
+        failures = CASE WHEN julianday(window_started_at) < julianday('now', '-5 minutes') THEN 1 ELSE failures + 1 END,
+        blocked_until = CASE WHEN julianday(window_started_at) >= julianday('now', '-5 minutes') AND failures + 1 >= 5 THEN ? ELSE NULL END,
+        window_started_at = CASE WHEN julianday(window_started_at) < julianday('now', '-5 minutes') THEN CURRENT_TIMESTAMP ELSE window_started_at END`)
+        .bind(attemptKey, new Date(Date.now() + 5 * 60 * 1000).toISOString()).run();
+      if (Math.random() < 0.01) await db.prepare("DELETE FROM auth_login_attempts WHERE attempt_key IN (SELECT attempt_key FROM auth_login_attempts WHERE window_started_at < datetime('now', '-1 day') LIMIT 200)").run();
       return Response.json({ error: "帳號、密碼或角色不正確。" }, { status: 401 });
     }
     if (account?.status !== "active") {

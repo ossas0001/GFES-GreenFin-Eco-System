@@ -1,0 +1,5 @@
+2026-12-18
+
+[Test] consumer001 ordered from and supported each of farmer001–004 on a local copy of current production data: every farmer sees only their own order and supporter, with correct points (logs/test-results/2026-12-18-farmer-cross-account.md). Finding: farmer003 (山里果園) has no listed product in production. No code or production data changed.
+
+[Data] At the user's request, listed a product for farmer003 (山里果園) directly in production D1, with the same columns the app's create_product writes: product-a9dbedec-c1ff-4dd1-b8a6-6e7f5fe316f0「低碳鮮果分享箱」, 560 points, stock 20, 箱, 花蓮縣壽豐鄉, image /farmer-library/shanli-pomelo/product.webp (200). Time-travel bookmark before the change: 000000ad-00000000-00005144-aaa291ec1474a3a8840a2def09f2a52d.

@@ -9,7 +9,6 @@ const actionRoles: Record<string, PlatformRole[]> = {
   redeem_product: ["consumer"],
   request_order_change: ["consumer"],
   review_order_change: ["farmer", "admin"],
-  redeem_merchant: ["consumer"],
   simulate_integration: ["consumer", "admin"],
   update_farmer_story: ["farmer"],
   create_farmer_news: ["farmer"],

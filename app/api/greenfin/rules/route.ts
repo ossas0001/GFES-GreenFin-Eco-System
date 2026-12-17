@@ -1,12 +1,11 @@
 import { AuthError, requireAuth } from "../../../../db/auth";
-import { ensurePlatformSchema, getPlatformDb } from "../../../../db/platform";
+import { getPlatformDb } from "../../../../db/platform";
 import { loadGreenFinRuleEngine, validateGreenFinRuleConfig, type GreenFinRuleConfig } from "../../../../worker/greenfin/rules/engine";
 
 export async function GET(request: Request) {
   try {
     await requireAuth(request, ["farmer", "institution", "admin"]);
     const db = await getPlatformDb();
-    await ensurePlatformSchema(db);
     const version = new URL(request.url).searchParams.get("version") ?? undefined;
     const engine = await loadGreenFinRuleEngine(db, version);
     return Response.json({

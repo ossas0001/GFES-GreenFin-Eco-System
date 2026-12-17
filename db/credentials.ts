@@ -1,8 +1,10 @@
-// Cloudflare Workers currently caps Web Crypto PBKDF2 at 100,000 iterations.
-// Keep the former value as a verification-only fallback so existing local
-// accounts created before the Cloudflare deployment continue to work.
+// Cloudflare Workers caps Web Crypto PBKDF2 at 100,000 iterations, so every stored
+// credential uses this count. (A former 120,000-iteration fallback was removed: the
+// runtime rejects that count, so it could never verify anything and only added work.)
 const PASSWORD_ITERATIONS = 100_000;
-const LEGACY_PASSWORD_ITERATIONS = 120_000;
+// Fixed dummy credential so unknown identifiers cost the same PBKDF2 work as real ones.
+const DUMMY_SALT = "00000000000000000000000000000000";
+const DUMMY_HASH = "0000000000000000000000000000000000000000000000000000000000000000";
 
 function bytesToHex(bytes: Uint8Array) {
   return Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
@@ -35,26 +37,25 @@ export async function createPasswordCredential(password: string) {
 }
 
 export async function verifyPassword(password: string, passwordHash: string | null, passwordSalt: string | null) {
-  if (!passwordHash || !passwordSalt) return false;
+  // Accounts without a password (e.g. Google-only) still pay the hashing cost, so timing stays uniform.
+  if (!passwordHash || !passwordSalt) return verifyPasswordAgainstNothing(password);
   const expected = hexToBytes(passwordHash);
   const salt = hexToBytes(passwordSalt);
   if (expected.length === 0 || salt.length === 0) return false;
 
-  for (const iterations of [PASSWORD_ITERATIONS, LEGACY_PASSWORD_ITERATIONS]) {
-    try {
-      const actual = hexToBytes(await derivePassword(password, salt, iterations));
-      if (expected.length !== actual.length) continue;
-      let difference = 0;
-      for (let index = 0; index < expected.length; index += 1) difference |= expected[index] ^ actual[index];
-      if (difference === 0) return true;
-    } catch {
-      // Cloudflare rejects the legacy count. New credentials always use the
-      // supported count, so an unavailable legacy fallback is safe to skip.
-    }
-  }
+  const actual = hexToBytes(await derivePassword(password, salt));
+  if (expected.length !== actual.length) return false;
+  let difference = 0;
+  for (let index = 0; index < expected.length; index += 1) difference |= expected[index] ^ actual[index];
+  return difference === 0;
+}
 
+/** Spend the same hashing time when no account matches, so response timing does not reveal which identifiers exist. */
+export async function verifyPasswordAgainstNothing(password: string) {
+  await verifyPassword(password, DUMMY_HASH, DUMMY_SALT);
   return false;
 }
+
 
 export async function hashOpaqueToken(token: string) {
   const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(token));
