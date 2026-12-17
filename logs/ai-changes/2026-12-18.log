@@ -1,0 +1,3 @@
+2026-12-18
+
+[Test] consumer001 ordered from and supported each of farmer001–004 on a local copy of current production data: every farmer sees only their own order and supporter, with correct points (logs/test-results/2026-12-18-farmer-cross-account.md). Finding: farmer003 (山里果園) has no listed product in production. No code or production data changed.
